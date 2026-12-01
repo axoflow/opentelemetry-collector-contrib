@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -283,6 +284,7 @@ func (u *CloudTrailLogUnmarshaler) processRecords(decoder *gojson.Decoder, optio
 		return nil, fmt.Errorf("expected '[': %w", err)
 	}
 
+	decoder.UseNumber()
 	offsetRecord := int64(0)
 	batchHelper := xstreamencoding.NewBatchHelper(options...)
 
@@ -388,7 +390,7 @@ func (u *CloudTrailLogUnmarshaler) fromCloudWatch(reader *bufio.Reader) (encodin
 	for _, event := range cwLog.LogEvents {
 		// Parse message as a single CloudTrail record
 		var record CloudTrailRecord
-		if err := gojson.Unmarshal([]byte(event.Message), &record); err != nil {
+		if err := unmarshalRecord(event.Message, &record); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal CloudTrail event from message: %w", err)
 		}
 
@@ -495,9 +497,64 @@ func (u *CloudTrailLogUnmarshaler) setLogRecord(logRecord plog.LogRecord, record
 	if err != nil {
 		return fmt.Errorf("failed to parse timestamp of log: %w", err)
 	}
+	if err := record.convertNumbers(); err != nil {
+		return fmt.Errorf("failed to convert a number of log: %w", err)
+	}
 	logRecord.SetTimestamp(pcommon.NewTimestampFromTime(t))
 	u.setLogAttributes(logRecord.Attributes(), record)
 	return nil
+}
+
+// unmarshalRecord is gojson.Unmarshal with UseNumber, which only a Decoder offers.
+func unmarshalRecord(data string, record *CloudTrailRecord) error {
+	decoder := gojson.NewDecoder(strings.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(record); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after the record")
+	}
+	return nil
+}
+
+// convertNumbers replaces each number of the free-form members, decoded as a
+// gojson.Number, by an int64 when it is an integer in the int64 range, and by
+// the float64 it decodes to without UseNumber otherwise.
+func (r *CloudTrailRecord) convertNumbers() error {
+	for _, m := range []map[string]any{r.ResponseElements, r.RequestParameters, r.AdditionalEventData, r.InsightDetails} {
+		if _, err := convertNumber(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func convertNumber(v any) (any, error) {
+	switch v := v.(type) {
+	case gojson.Number:
+		if i, err := v.Int64(); err == nil {
+			return i, nil
+		}
+		return v.Float64()
+	case map[string]any:
+		for k, e := range v {
+			c, err := convertNumber(e)
+			if err != nil {
+				return nil, err
+			}
+			v[k] = c
+		}
+	case []any:
+		for i, e := range v {
+			c, err := convertNumber(e)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = c
+		}
+	}
+	return v, nil
 }
 
 func (u *CloudTrailLogUnmarshaler) setLogAttributes(attrs pcommon.Map, record *CloudTrailRecord) {

@@ -127,7 +127,7 @@ resourceLogs:
                                                   values:
                                                     - key: code
                                                       value:
-                                                        doubleValue: 80
+                                                        intValue: "80"
                                                     - key: name
                                                       value:
                                                         stringValue: stopped
@@ -140,7 +140,7 @@ resourceLogs:
                                                   values:
                                                     - key: code
                                                       value:
-                                                        doubleValue: 0
+                                                        intValue: "0"
                                                     - key: name
                                                       value:
                                                         stringValue: pending
@@ -155,7 +155,7 @@ resourceLogs:
                                                   values:
                                                     - key: code
                                                       value:
-                                                        doubleValue: 0
+                                                        intValue: "0"
                                                     - key: name
                                                       value:
                                                         stringValue: pending
@@ -168,7 +168,7 @@ resourceLogs:
                                                         stringValue: stopped
                                                     - key: code
                                                       value:
-                                                        doubleValue: 80
+                                                        intValue: "80"
             body: {}
             timeUnixNano: "1689801448000000000"
           - attributes:
@@ -439,7 +439,7 @@ resourceLogs:
                                             values:
                                               - key: average
                                                 value:
-                                                  doubleValue: 669
+                                                  intValue: "669"
                       - key: state
                         value:
                           stringValue: Start
