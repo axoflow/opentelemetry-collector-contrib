@@ -5,6 +5,7 @@ package azurelogs // import "github.com/open-telemetry/opentelemetry-collector-c
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1224,5 +1225,155 @@ func TestExtractRawAttributes_EventProperties(t *testing.T) {
 			result := extractRawAttributes(tt.log, rawRecord)
 			assert.Equal(t, tt.expected, result)
 		})
+	}
+}
+
+func TestUnmarshalLogs_PropertiesKeyOrder(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		record           string
+		expectedKeyOrder map[string][]string
+	}{
+		"audit_log": {
+			record: `{
+				"time": "2026-11-20T10:15:30.1234567Z",
+				"resourceId": "/tenants/00000000-0000-0000-0000-000000000000/providers/Microsoft.aadiam",
+				"operationName": "Update user",
+				"category": "AuditLogs",
+				"properties": {
+					"id": "Directory_11111111-1111-1111-1111-111111111111_ABCDE_12345678",
+					"category": "UserManagement",
+					"correlationId": "11111111-1111-1111-1111-111111111111",
+					"result": "success",
+					"resultReason": "",
+					"activityDisplayName": "Update user",
+					"activityDateTime": "2026-11-20T10:15:30.1234567+00:00",
+					"loggedByService": "Core Directory",
+					"operationType": "Update",
+					"initiatedBy": {
+						"user": {
+							"id": "22222222-2222-2222-2222-222222222222",
+							"displayName": null,
+							"userPrincipalName": "admin@example.com",
+							"ipAddress": "",
+							"roles": []
+						}
+					},
+					"targetResources": [
+						{
+							"id": "33333333-3333-3333-3333-333333333333",
+							"displayName": null,
+							"type": "User",
+							"userPrincipalName": "user@example.com",
+							"modifiedProperties": [
+								{"displayName": "AccountEnabled", "oldValue": "[true]", "newValue": "[false]"},
+								{"displayName": "StsRefreshTokensValidFrom", "oldValue": null, "newValue": "[\"2026-11-20T10:15:30Z\"]"},
+								{"displayName": "Included Updated Properties", "oldValue": null, "newValue": "\"AccountEnabled, StsRefreshTokensValidFrom\""}
+							],
+							"administrativeUnits": []
+						}
+					],
+					"additionalDetails": [
+						{"key": "UserType", "value": "Member"},
+						{"key": "User-Agent", "value": "Mozilla/5.0"}
+					]
+				}
+			}`,
+			expectedKeyOrder: map[string][]string{
+				"properties": {
+					"id", "category", "correlationId", "result", "resultReason", "activityDisplayName",
+					"activityDateTime", "loggedByService", "operationType", "initiatedBy", "targetResources", "additionalDetails",
+				},
+				"properties.initiatedBy":                              {"user"},
+				"properties.initiatedBy.user":                         {"id", "displayName", "userPrincipalName", "ipAddress", "roles"},
+				"properties.targetResources[0]":                       {"id", "displayName", "type", "userPrincipalName", "modifiedProperties", "administrativeUnits"},
+				"properties.targetResources[0].modifiedProperties[0]": {"displayName", "oldValue", "newValue"},
+				"properties.targetResources[0].modifiedProperties[1]": {"displayName", "oldValue", "newValue"},
+				"properties.targetResources[0].modifiedProperties[2]": {"displayName", "oldValue", "newValue"},
+				"properties.additionalDetails[0]":                     {"key", "value"},
+				"properties.additionalDetails[1]":                     {"key", "value"},
+			},
+		},
+		"properties_remapped_by_semantic_conventions": {
+			record: `{
+				"time": "2024-04-24T11:59:40.9893370Z",
+				"resourceId": "/SUBSCRIPTIONS/00000000-0000-0000-0000-000000000000/RESOURCEGROUPS/RG/PROVIDERS/MICROSOFT.WEB/SITES/APP",
+				"category": "AppServiceHTTPLogs",
+				"properties": {
+					"CsHost": "example.com",
+					"ScSubStatus": "0",
+					"CIp": "192.0.2.1",
+					"Result": "Success",
+					"CsMethod": "GET",
+					"Cookie": "",
+					"ScStatus": "200",
+					"CsUsername": "user@example.com",
+					"TimeTaken": 420,
+					"ScWin32Status": "0"
+				}
+			}`,
+			expectedKeyOrder: map[string][]string{
+				"properties": {"ScSubStatus", "Result", "Cookie", "CsUsername", "ScWin32Status"},
+			},
+		},
+		"event_properties": {
+			record: `{
+				"time": "2026-11-20T10:15:30.1234567Z",
+				"resourceId": "/SUBSCRIPTIONS/00000000-0000-0000-0000-000000000000/RESOURCEGROUPS/RG/PROVIDERS/MICROSOFT.EXAMPLE/RESOURCES/R",
+				"category": "ExampleEvents",
+				"EventProperties": {
+					"eventName": "Example",
+					"eventId": "44444444-4444-4444-4444-444444444444",
+					"status": "Succeeded",
+					"durationMs": 42,
+					"attempt": 1,
+					"retried": false,
+					"region": "westeurope",
+					"caller": {"type": "User", "name": "user@example.com", "address": "192.0.2.1"},
+					"tags": ["a", "b"],
+					"message": "done"
+				}
+			}`,
+			expectedKeyOrder: map[string][]string{
+				"properties":        {"eventName", "eventId", "status", "durationMs", "attempt", "retried", "region", "caller", "tags", "message"},
+				"properties.caller": {"type", "name", "address"},
+			},
+		},
+	}
+
+	u := &ResourceLogsUnmarshaler{
+		Version: testBuildInfo.Version,
+		Logger:  zap.NewNop(),
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			logs, err := u.UnmarshalLogs([]byte(`{"records": [` + test.record + `]}`))
+			require.NoError(t, err)
+
+			body := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Body()
+			properties, found := body.Map().Get(azureProperties)
+			require.True(t, found)
+
+			keyOrder := map[string][]string{}
+			collectKeyOrder(azureProperties, properties, keyOrder)
+			assert.Equal(t, test.expectedKeyOrder, keyOrder)
+		})
+	}
+}
+
+// collectKeyOrder records the keys of every map nested in v, in iteration order.
+func collectKeyOrder(path string, v pcommon.Value, keyOrder map[string][]string) {
+	switch v.Type() {
+	case pcommon.ValueTypeMap:
+		for key, value := range v.Map().All() {
+			keyOrder[path] = append(keyOrder[path], key)
+			collectKeyOrder(path+"."+key, value, keyOrder)
+		}
+	case pcommon.ValueTypeSlice:
+		for i, value := range v.Slice().All() {
+			collectKeyOrder(fmt.Sprintf("%s[%d]", path, i), value, keyOrder)
+		}
 	}
 }
