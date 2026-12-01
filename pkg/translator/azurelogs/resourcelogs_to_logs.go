@@ -210,6 +210,9 @@ func (r ResourceLogsUnmarshaler) UnmarshalLogs(buf []byte) (plog.Logs, error) {
 				if err != nil {
 					return plog.Logs{}, err
 				}
+				if properties, found := lr.Body().Map().Get(azureProperties); found {
+					restorePropertiesKeyOrder(properties, log.Properties)
+				}
 				continue
 			}
 
@@ -433,6 +436,52 @@ func copyPropertiesAndApplySemanticConventions(category string, properties []byt
 	}
 	if len(attrsProps) > 0 {
 		attrs[azureProperties] = attrsProps
+	}
+}
+
+func restorePropertiesKeyOrder(properties pcommon.Value, rawProperties []byte) {
+	iter := jsoniter.ConfigFastest.BorrowIterator(rawProperties)
+	defer jsoniter.ConfigFastest.ReturnIterator(iter)
+	restoreKeyOrder(properties, iter, pcommon.NewValueEmpty())
+}
+
+// restoreKeyOrder reorders the maps in v to the key order of the JSON value
+// that iter reads, which v was decoded from through Go maps.
+// Each key the JSON value lists moves, through swap, to the end of its map in
+// turn, so a key the iterator does not report is kept.
+func restoreKeyOrder(v pcommon.Value, iter *jsoniter.Iterator, swap pcommon.Value) {
+	next := iter.WhatIsNext()
+	switch {
+	case next == jsoniter.ObjectValue && v.Type() == pcommon.ValueTypeMap:
+		m := v.Map()
+		iter.ReadObjectCB(func(iter *jsoniter.Iterator, key string) bool {
+			value, found := m.Get(key)
+			if !found {
+				iter.Skip()
+				return true
+			}
+			value.MoveTo(swap)
+			// Map.Remove would move the last key into the gap.
+			m.RemoveIf(func(k string, _ pcommon.Value) bool { return k == key })
+			value = m.PutEmpty(key)
+			swap.MoveTo(value)
+			restoreKeyOrder(value, iter, swap)
+			return true
+		})
+	case next == jsoniter.ArrayValue && v.Type() == pcommon.ValueTypeSlice:
+		elements := v.Slice()
+		i := 0
+		iter.ReadArrayCB(func(iter *jsoniter.Iterator) bool {
+			if i < elements.Len() {
+				restoreKeyOrder(elements.At(i), iter, swap)
+			} else {
+				iter.Skip()
+			}
+			i++
+			return true
+		})
+	default:
+		iter.Skip()
 	}
 }
 
