@@ -305,6 +305,9 @@ func getTimestamp(record *azureLogRecord, formats ...string) (pcommon.Timestamp,
 	case record.StartTime != "":
 		return asTimestamp(record.StartTime, formats...)
 	default:
+		if timeGenerated := jsoniter.ConfigFastest.Get(record.getProperties(), "timeGenerated"); timeGenerated.ValueType() == jsoniter.StringValue {
+			return asTimestamp(timeGenerated.ToString(), formats...)
+		}
 		return 0, errMissingTimestamp
 	}
 }

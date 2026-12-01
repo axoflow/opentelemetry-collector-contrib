@@ -1228,6 +1228,58 @@ func TestExtractRawAttributes_EventProperties(t *testing.T) {
 	}
 }
 
+func TestUnmarshalLogs_TimeGenerated(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		record            string
+		expectedTimestamp time.Time // zero when the record is skipped
+	}{
+		"time_generated": {
+			record:            `{"category": "AzureADGraphActivityLogs", "properties": {"timeGenerated": "2026-11-20T10:15:30.1234567Z"}}`,
+			expectedTimestamp: time.Date(2026, 11, 20, 10, 15, 30, 123456700, time.UTC),
+		},
+		"time_and_time_generated": {
+			record:            `{"time": "2026-11-20T10:15:31Z", "category": "AzureADGraphActivityLogs", "properties": {"timeGenerated": "2026-11-20T10:15:30.1234567Z"}}`,
+			expectedTimestamp: time.Date(2026, 11, 20, 10, 15, 31, 0, time.UTC),
+		},
+		"start_time_and_time_generated": {
+			record:            `{"startTime": "2026-11-20T10:15:32Z", "category": "AzureADGraphActivityLogs", "properties": {"timeGenerated": "2026-11-20T10:15:30.1234567Z"}}`,
+			expectedTimestamp: time.Date(2026, 11, 20, 10, 15, 32, 0, time.UTC),
+		},
+		"event_properties_time_generated": {
+			record:            `{"category": "ExampleEvents", "EventProperties": {"timeGenerated": "2026-11-20T10:15:30.1234567Z"}}`,
+			expectedTimestamp: time.Date(2026, 11, 20, 10, 15, 30, 123456700, time.UTC),
+		},
+		"no_time": {
+			record: `{"category": "AzureADGraphActivityLogs"}`,
+		},
+		"invalid_time_and_time_generated": {
+			record: `{"time": "invalid-time", "category": "AzureADGraphActivityLogs", "properties": {"timeGenerated": "2026-11-20T10:15:30.1234567Z"}}`,
+		},
+	}
+
+	u := &ResourceLogsUnmarshaler{
+		Version: testBuildInfo.Version,
+		Logger:  zap.NewNop(),
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			logs, err := u.UnmarshalLogs([]byte(`{"records": [` + test.record + `]}`))
+			require.NoError(t, err)
+
+			if test.expectedTimestamp.IsZero() {
+				assert.Zero(t, logs.LogRecordCount())
+				return
+			}
+			require.Equal(t, 1, logs.LogRecordCount())
+			record := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+			assert.Equal(t, pcommon.NewTimestampFromTime(test.expectedTimestamp), record.Timestamp())
+		})
+	}
+}
+
 func TestUnmarshalLogs_PropertiesKeyOrder(t *testing.T) {
 	t.Parallel()
 
