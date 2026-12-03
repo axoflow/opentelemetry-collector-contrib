@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -369,9 +370,13 @@ func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs,
 	scope.Scope().SetName(metadata.ScopeName)
 	scopeLogs := scope.LogRecords()
 	for logsConfigIndex, logsConfig := range queryReceiver.query.Logs {
+		var location *time.Location
+		if logsConfig.TimeZone != "" {
+			location, _ = time.LoadLocation(logsConfig.TimeZone)
+		}
 		for _, row := range rows {
 			logRecord := scopeLogs.AppendEmpty()
-			errs = append(errs, rowToLog(row, logsConfig, logRecord))
+			errs = append(errs, rowToLog(row, logsConfig, location, logRecord))
 			logRecord.SetObservedTimestamp(observedAt)
 			if logsConfigIndex == 0 && queryReceiver.query.TrackingColumn != "" {
 				queryReceiver.pendingTrackingValue, _ = columnText(row, queryReceiver.query.TrackingColumn)
@@ -400,7 +405,18 @@ func columnText(row pcommon.Map, columnName string) (string, bool) {
 	return value.AsString(), true
 }
 
-func rowToLog(row pcommon.Map, config sqlquery.LogsCfg, logRecord plog.LogRecord) error {
+func columnTime(text string, location *time.Location) (time.Time, error) {
+	if seconds, err := strconv.ParseFloat(text, 64); err == nil {
+		return time.Unix(0, int64(seconds*float64(time.Second))), nil
+	}
+	timestamp, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil || location == nil {
+		return timestamp, err
+	}
+	return time.Date(timestamp.Year(), timestamp.Month(), timestamp.Day(), timestamp.Hour(), timestamp.Minute(), timestamp.Second(), timestamp.Nanosecond(), location), nil
+}
+
+func rowToLog(row pcommon.Map, config sqlquery.LogsCfg, location *time.Location, logRecord plog.LogRecord) error {
 	var errs []error
 	if config.RowAsBody {
 		row.CopyTo(logRecord.Body().SetEmptyMap())
@@ -408,6 +424,15 @@ func rowToLog(row pcommon.Map, config sqlquery.LogsCfg, logRecord plog.LogRecord
 		logRecord.Body().SetStr(value)
 	} else {
 		errs = append(errs, fmt.Errorf("rowToLog: body_column '%s' not found in result set", config.BodyColumn))
+	}
+	if config.TimeColumn != "" {
+		value, _ := columnText(row, config.TimeColumn)
+		timestamp, err := columnTime(value, location)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("rowToLog: time_column '%s': %w", config.TimeColumn, err))
+		} else {
+			logRecord.SetTimestamp(pcommon.NewTimestampFromTime(timestamp))
+		}
 	}
 	attrs := logRecord.Attributes()
 

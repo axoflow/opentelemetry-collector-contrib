@@ -6,6 +6,7 @@ package sqlquery // import "github.com/open-telemetry/opentelemetry-collector-co
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configopaque"
@@ -117,6 +118,8 @@ func (q Query) Validate() error {
 type LogsCfg struct {
 	BodyColumn       string   `mapstructure:"body_column"`
 	RowAsBody        bool     `mapstructure:"row_as_body"`
+	TimeColumn       string   `mapstructure:"time_column"`
+	TimeZone         string   `mapstructure:"time_zone"`
 	AttributeColumns []string `mapstructure:"attribute_columns"`
 }
 
@@ -124,6 +127,9 @@ func (config LogsCfg) Validate() error {
 	var errs []error
 	if (config.BodyColumn != "") == config.RowAsBody {
 		errs = append(errs, errors.New("exactly one of 'body_column' and 'row_as_body' must be set"))
+	}
+	if _, err := time.LoadLocation(config.TimeZone); err != nil {
+		errs = append(errs, fmt.Errorf("'time_zone': %w", err))
 	}
 	return errors.Join(errs...)
 }

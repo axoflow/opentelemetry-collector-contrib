@@ -85,3 +85,9 @@ func TestConfigValidateAzureSQLWithoutPort(t *testing.T) {
 	}
 	require.NoError(t, cfg.Validate())
 }
+
+func TestLogsCfg_Validate_TimeZone(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, LogsCfg{RowAsBody: true, TimeZone: "Europe/Budapest"}.Validate())
+	require.ErrorContains(t, LogsCfg{RowAsBody: true, TimeZone: "Mars/Olympus"}.Validate(), "'time_zone'")
+}

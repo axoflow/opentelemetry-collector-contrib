@@ -244,6 +244,10 @@ The `logs` section is in development.
 - `row_as_body` (default `false`) when `true`, the log record's body is a map of all columns of the row, in the order of the result set.
   Integer, floating point and boolean columns keep their type, date and time columns become RFC 3339 text,
   binary columns become text when they are valid UTF-8 and hexadecimal text otherwise. NULL columns are left out.
+- `time_column` (optional) defines the column that gives the log record's timestamp. It must be a date and time column,
+  text in RFC 3339 format, or a number of seconds since the Unix epoch. Without it the record has only an observed timestamp.
+- `time_zone` (optional, default UTC) an IANA time zone name, for example `Europe/Budapest`. The date and time of `time_column`
+  is read as local time in this zone. Use it for columns that store local time without a zone. It does not apply to Unix seconds.
 
 Exactly one of `body_column` and `row_as_body` must be set.
 

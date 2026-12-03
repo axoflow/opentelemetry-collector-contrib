@@ -517,3 +517,50 @@ func TestLogsQueryReceiver_RowAsBody(t *testing.T) {
 	assert.Equal(t, row, logRecord.Body().Map().AsRaw())
 	assert.Equal(t, map[string]any{"id": "7"}, logRecord.Attributes().AsRaw())
 }
+
+func TestLogsQueryReceiver_TimeColumn(t *testing.T) {
+	queryReceiver := logsQueryReceiver{
+		client: &sqlquery.FakeDBClient{
+			StringMaps: [][]sqlquery.StringMap{
+				{{"created": "2026-12-04T10:20:30.5+01:00"}, {"created": "yesterday"}, {"created": "1.5"}},
+			},
+		},
+		query: sqlquery.Query{
+			Logs: []sqlquery.LogsCfg{{
+				BodyColumn: "created",
+				TimeColumn: "created",
+			}},
+		},
+	}
+	logs, err := queryReceiver.collect(t.Context())
+	assert.ErrorContains(t, err, "rowToLog: time_column 'created'")
+	require.Equal(t, 3, logs.LogRecordCount())
+
+	logRecords := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
+	assert.Equal(t, time.Date(2026, 12, 4, 9, 20, 30, 500000000, time.UTC), logRecords.At(0).Timestamp().AsTime())
+	assert.Zero(t, logRecords.At(1).Timestamp())
+	assert.Equal(t, time.Unix(1, 500000000).UTC(), logRecords.At(2).Timestamp().AsTime())
+}
+
+func TestLogsQueryReceiver_TimeZone(t *testing.T) {
+	queryReceiver := logsQueryReceiver{
+		client: &sqlquery.FakeDBClient{
+			StringMaps: [][]sqlquery.StringMap{
+				{{"created": "2026-12-04T10:20:30Z"}, {"created": "1.5"}},
+			},
+		},
+		query: sqlquery.Query{
+			Logs: []sqlquery.LogsCfg{{
+				BodyColumn: "created",
+				TimeColumn: "created",
+				TimeZone:   "Europe/Budapest",
+			}},
+		},
+	}
+	logs, err := queryReceiver.collect(t.Context())
+	require.NoError(t, err)
+
+	logRecords := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
+	assert.Equal(t, time.Date(2026, 12, 4, 9, 20, 30, 0, time.UTC), logRecords.At(0).Timestamp().AsTime())
+	assert.Equal(t, time.Unix(1, 500000000).UTC(), logRecords.At(1).Timestamp().AsTime())
+}
