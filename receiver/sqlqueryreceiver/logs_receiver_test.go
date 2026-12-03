@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/consumer"
@@ -461,4 +462,31 @@ func TestLogsReceiver_Timeout(t *testing.T) {
 			return false
 		}
 	}, time.Second, 5*time.Millisecond, "expected a recoverable error status caused by the query timeout")
+}
+
+func TestLogsQueryReceiver_TrackingStorageKey(t *testing.T) {
+	ctx := t.Context()
+	storageClient := storagetest.NewInMemoryClient(component.KindReceiver, component.NewID(metadata.Type), "")
+	queryReceiver := newLogsQueryReceiver(
+		"query-0: select * from foo where id > $1",
+		sqlquery.Query{
+			TrackingColumn:     "id",
+			TrackingStorageKey: "position",
+			Logs:               []sqlquery.LogsCfg{{BodyColumn: "id"}},
+		},
+		nil,
+		nil,
+		zap.NewNop(),
+		sqlquery.TelemetryConfig{},
+		storageClient,
+	)
+	queryReceiver.client = &sqlquery.FakeDBClient{StringMaps: [][]sqlquery.StringMap{{{"id": "7"}}}}
+
+	_, err := queryReceiver.collect(ctx)
+	require.NoError(t, err)
+	require.NoError(t, queryReceiver.storeTrackingValue(ctx))
+
+	value, err := storageClient.Get(ctx, "position")
+	require.NoError(t, err)
+	assert.Equal(t, "7", string(value))
 }

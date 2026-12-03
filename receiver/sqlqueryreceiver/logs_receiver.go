@@ -300,6 +300,9 @@ func newLogsQueryReceiver(
 	}
 	queryReceiver.trackingValue = queryReceiver.query.TrackingStartValue
 	queryReceiver.trackingValueStorageKey = fmt.Sprintf("%s.%s", queryReceiver.id, "trackingValue")
+	if query.TrackingStorageKey != "" {
+		queryReceiver.trackingValueStorageKey = query.TrackingStorageKey
+	}
 	return queryReceiver
 }
 
