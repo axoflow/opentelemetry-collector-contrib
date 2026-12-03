@@ -330,17 +330,24 @@ func TestStatusReportingLogs(t *testing.T) {
 }
 
 type trackingDBClient struct {
-	rows           []sqlquery.StringMap
+	sqlquery.DbClient
+	rows           []map[string]any
 	trackingValues []any
 }
 
-func (c *trackingDBClient) QueryRows(_ context.Context, args ...any) ([]sqlquery.StringMap, error) {
+func (c *trackingDBClient) QueryValueRows(_ context.Context, args ...any) ([]pcommon.Map, error) {
 	c.trackingValues = append(c.trackingValues, args...)
-	return c.rows, nil
+	rows := make([]pcommon.Map, len(c.rows))
+	var errs error
+	for i, row := range c.rows {
+		rows[i] = pcommon.NewMap()
+		errs = errors.Join(errs, rows[i].FromRaw(row))
+	}
+	return rows, errs
 }
 
 func TestLogsReceiver_TrackingValueStoredAfterConsume(t *testing.T) {
-	client := &trackingDBClient{rows: []sqlquery.StringMap{{"id": "1"}, {"id": "2"}}}
+	client := &trackingDBClient{rows: []map[string]any{{"id": int64(1)}, {"id": int64(2)}}}
 	createReceiver := createLogsReceiverFunc(fakeDBConnect, func(sqlquery.Db, string, *zap.Logger, sqlquery.TelemetryConfig) sqlquery.DbClient {
 		return client
 	})
@@ -400,12 +407,12 @@ func TestLogsReceiver_TrackingValueStoredAfterConsume(t *testing.T) {
 	assert.Equal(t, []any{"0", "0", "2"}, client.trackingValues)
 }
 
-// blockingDBClient blocks in QueryRows until the provided context is done,
+// blockingDBClient blocks in QueryValueRows until the provided context is done,
 // then returns the context error. It is used to verify that the configured
 // timeout cancels a long-running query.
-type blockingDBClient struct{}
+type blockingDBClient struct{ sqlquery.DbClient }
 
-func (blockingDBClient) QueryRows(ctx context.Context, _ ...any) ([]sqlquery.StringMap, error) {
+func (blockingDBClient) QueryValueRows(ctx context.Context, _ ...any) ([]pcommon.Map, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -489,4 +496,24 @@ func TestLogsQueryReceiver_TrackingStorageKey(t *testing.T) {
 	value, err := storageClient.Get(ctx, "position")
 	require.NoError(t, err)
 	assert.Equal(t, "7", string(value))
+}
+
+func TestLogsQueryReceiver_RowAsBody(t *testing.T) {
+	row := map[string]any{"id": int64(7), "message": "hello", "ratio": 0.5, "ok": true}
+	queryReceiver := logsQueryReceiver{
+		client: &trackingDBClient{rows: []map[string]any{row}},
+		query: sqlquery.Query{
+			Logs: []sqlquery.LogsCfg{{
+				RowAsBody:        true,
+				AttributeColumns: []string{"id"},
+			}},
+		},
+	}
+	logs, err := queryReceiver.collect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, logs.LogRecordCount())
+
+	logRecord := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	assert.Equal(t, row, logRecord.Body().Map().AsRaw())
+	assert.Equal(t, map[string]any{"id": "7"}, logRecord.Attributes().AsRaw())
 }

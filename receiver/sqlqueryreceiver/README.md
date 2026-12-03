@@ -240,7 +240,12 @@ the [go-mssqldb Azure AD documentation](https://github.com/microsoft/go-mssqldb/
 
 The `logs` section is in development.
 
-- `body_column` (required) defines the column to use as the log record's body.
+- `body_column` defines the column to use as the log record's body.
+- `row_as_body` (default `false`) when `true`, the log record's body is a map of all columns of the row, in the order of the result set.
+  Integer, floating point and boolean columns keep their type, date and time columns become RFC 3339 text,
+  binary columns become text when they are valid UTF-8 and hexadecimal text otherwise. NULL columns are left out.
+
+Exactly one of `body_column` and `row_as_body` must be set.
 
 ##### Tracking processed results
 

@@ -116,13 +116,14 @@ func (q Query) Validate() error {
 
 type LogsCfg struct {
 	BodyColumn       string   `mapstructure:"body_column"`
+	RowAsBody        bool     `mapstructure:"row_as_body"`
 	AttributeColumns []string `mapstructure:"attribute_columns"`
 }
 
 func (config LogsCfg) Validate() error {
 	var errs []error
-	if config.BodyColumn == "" {
-		errs = append(errs, errors.New("'body_column' must not be empty"))
+	if (config.BodyColumn != "") == config.RowAsBody {
+		errs = append(errs, errors.New("exactly one of 'body_column' and 'row_as_body' must be set"))
 	}
 	return errors.Join(errs...)
 }

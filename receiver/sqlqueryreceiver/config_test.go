@@ -308,7 +308,7 @@ func TestLoadConfig(t *testing.T) {
 		{
 			fname:        "config-logs-missing-body-column.yaml",
 			id:           component.NewIDWithName(metadata.Type, ""),
-			errorMessage: "'body_column' must not be empty",
+			errorMessage: "exactly one of 'body_column' and 'row_as_body' must be set",
 		},
 		{
 			fname:        "config-unnecessary-aggregation.yaml",

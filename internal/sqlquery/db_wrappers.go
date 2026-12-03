@@ -24,6 +24,7 @@ type rows interface {
 
 type colType interface {
 	Name() string
+	DatabaseTypeName() string
 }
 
 type DbWrapper struct {
@@ -83,4 +84,8 @@ type colWrapper struct {
 
 func (c colWrapper) Name() string {
 	return c.ct.Name()
+}
+
+func (c colWrapper) DatabaseTypeName() string {
+	return c.ct.DatabaseTypeName()
 }

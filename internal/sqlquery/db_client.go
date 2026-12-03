@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	// Do not register any Db drivers here: users should register the ones that are applicable to them.
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.uber.org/zap"
 )
 
@@ -15,6 +16,10 @@ type StringMap map[string]string
 
 type DbClient interface {
 	QueryRows(ctx context.Context, args ...any) ([]StringMap, error)
+}
+
+type ValueDbClient interface {
+	QueryValueRows(ctx context.Context, args ...any) ([]pcommon.Map, error)
 }
 
 type DbSQLClient struct {
@@ -34,13 +39,21 @@ func NewDbClient(db Db, sql string, logger *zap.Logger, telemetry TelemetryConfi
 }
 
 func (cl DbSQLClient) QueryRows(ctx context.Context, args ...any) ([]StringMap, error) {
+	return queryRows(ctx, cl, args, (*rowScanner).toStringMap)
+}
+
+func (cl DbSQLClient) QueryValueRows(ctx context.Context, args ...any) ([]pcommon.Map, error) {
+	return queryRows(ctx, cl, args, (*rowScanner).toValueMap)
+}
+
+func queryRows[T any](ctx context.Context, cl DbSQLClient, args []any, convert func(*rowScanner) (T, error)) ([]T, error) {
 	cl.Logger.Debug("Running query", cl.prepareQueryFields(cl.SQL, args)...)
 	sqlRows, err := cl.Db.QueryContext(ctx, cl.SQL, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer sqlRows.Close()
-	var out []StringMap
+	var out []T
 	colTypes, err := sqlRows.ColumnTypes()
 	if err != nil {
 		return nil, err
@@ -52,11 +65,11 @@ func (cl DbSQLClient) QueryRows(ctx context.Context, args ...any) ([]StringMap, 
 		if err != nil {
 			return nil, err
 		}
-		sm, scanErr := scanner.toStringMap()
+		row, scanErr := convert(scanner)
 		if scanErr != nil {
 			warnings = append(warnings, scanErr)
 		}
-		out = append(out, sm)
+		out = append(out, row)
 	}
 	if err = sqlRows.Err(); err != nil {
 		return nil, err
@@ -93,4 +106,16 @@ func (c *FakeDBClient) QueryRows(context.Context, ...any) ([]StringMap, error) {
 	idx := c.RequestCounter
 	c.RequestCounter++
 	return c.StringMaps[idx], err
+}
+
+func (c *FakeDBClient) QueryValueRows(ctx context.Context, args ...any) ([]pcommon.Map, error) {
+	rows, err := c.QueryRows(ctx, args...)
+	out := make([]pcommon.Map, len(rows))
+	for i, row := range rows {
+		out[i] = pcommon.NewMap()
+		for k, v := range row {
+			out[i].PutStr(k, v)
+		}
+	}
+	return out, err
 }

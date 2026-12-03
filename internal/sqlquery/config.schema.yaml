@@ -41,6 +41,8 @@ $defs:
           type: string
       body_column:
         type: string
+      row_as_body:
+        type: boolean
   metric_aggregation:
     type: string
   metric_cfg:
