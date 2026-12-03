@@ -564,3 +564,101 @@ func TestLogsQueryReceiver_TimeZone(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 12, 4, 9, 20, 30, 0, time.UTC), logRecords.At(0).Timestamp().AsTime())
 	assert.Equal(t, time.Unix(1, 500000000).UTC(), logRecords.At(1).Timestamp().AsTime())
 }
+
+func TestLogsReceiver_TrackingStartQuery(t *testing.T) {
+	startClient := &sqlquery.FakeDBClient{
+		Err:        errors.New("database is down"),
+		StringMaps: [][]sqlquery.StringMap{{{"max": "41"}}},
+	}
+	client := &trackingDBClient{}
+	createReceiver := createLogsReceiverFunc(fakeDBConnect, func(_ sqlquery.Db, sql string, _ *zap.Logger, _ sqlquery.TelemetryConfig) sqlquery.DbClient {
+		if sql == "select max(id) from foo" {
+			return startClient
+		}
+		return client
+	})
+
+	ctx := t.Context()
+	storageID := storagetest.NewStorageID("test")
+	host := storagetest.NewStorageHost().WithFileBackedStorageExtension("test", t.TempDir())
+	settings := receivertest.NewNopSettings(metadata.Type)
+	start := func() *logsReceiver {
+		receiver, err := createReceiver(
+			ctx,
+			settings,
+			&Config{
+				Config: sqlquery.Config{
+					ControllerConfig: scraperhelper.ControllerConfig{
+						CollectionInterval: time.Hour,
+					},
+					Driver:     "postgres",
+					DataSource: "my-datasource",
+					StorageID:  &storageID,
+					Queries: []sqlquery.Query{{
+						SQL:                "select * from foo where id > $1",
+						TrackingColumn:     "id",
+						TrackingStartValue: "0",
+						TrackingStartQuery: "select max(id) from foo",
+						Logs: []sqlquery.LogsCfg{{
+							BodyColumn: "id",
+						}},
+					}},
+				},
+			},
+			consumertest.NewNop(),
+		)
+		require.NoError(t, err)
+		require.NoError(t, receiver.Start(ctx, host))
+		return receiver.(*logsReceiver)
+	}
+
+	rcv := start()
+	storedTrackingValue := func() string {
+		value, err := rcv.storageClient.Get(ctx, rcv.queryReceivers[0].trackingValueStorageKey)
+		require.NoError(t, err)
+		return string(value)
+	}
+
+	rcv.collect()
+	assert.Empty(t, client.trackingValues)
+	assert.Empty(t, storedTrackingValue())
+
+	startClient.Err = nil
+	rcv.collect()
+	assert.Equal(t, "41", storedTrackingValue())
+
+	rcv.collect()
+	require.NoError(t, rcv.Shutdown(ctx))
+
+	rcv = start()
+	rcv.collect()
+	require.NoError(t, rcv.Shutdown(ctx))
+
+	assert.Equal(t, []any{"41", "41", "41"}, client.trackingValues)
+	assert.Equal(t, 1, startClient.RequestCounter)
+}
+
+func TestLogsQueryReceiver_TrackingStartQueryWithoutResult(t *testing.T) {
+	ctx := t.Context()
+	storageClient := storagetest.NewInMemoryClient(component.KindReceiver, component.NewID(metadata.Type), "")
+	client := &trackingDBClient{}
+	queryReceiver := logsQueryReceiver{
+		client:                  client,
+		trackingStartClient:     &sqlquery.FakeDBClient{StringMaps: [][]sqlquery.StringMap{{}}},
+		trackingValue:           "0",
+		storageClient:           storageClient,
+		trackingValueStorageKey: "position",
+		query: sqlquery.Query{
+			TrackingColumn: "id",
+			Logs:           []sqlquery.LogsCfg{{BodyColumn: "id"}},
+		},
+	}
+
+	_, err := queryReceiver.collect(ctx)
+	require.NoError(t, err)
+
+	value, err := storageClient.Get(ctx, "position")
+	require.NoError(t, err)
+	assert.Equal(t, "0", string(value))
+	assert.Equal(t, []any{"0"}, client.trackingValues)
+}

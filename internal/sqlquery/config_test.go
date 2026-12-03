@@ -91,3 +91,15 @@ func TestLogsCfg_Validate_TimeZone(t *testing.T) {
 	require.NoError(t, LogsCfg{RowAsBody: true, TimeZone: "Europe/Budapest"}.Validate())
 	require.ErrorContains(t, LogsCfg{RowAsBody: true, TimeZone: "Mars/Olympus"}.Validate(), "'time_zone'")
 }
+
+func TestQuery_Validate_TrackingStartQuery(t *testing.T) {
+	t.Parallel()
+	query := Query{
+		SQL:                "select * from foo where id > $1",
+		TrackingStartQuery: "select max(id) from foo",
+		Logs:               []LogsCfg{{RowAsBody: true}},
+	}
+	require.ErrorContains(t, query.Validate(), "'query.tracking_start_query' requires 'query.tracking_column'")
+	query.TrackingColumn = "id"
+	require.NoError(t, query.Validate())
+}

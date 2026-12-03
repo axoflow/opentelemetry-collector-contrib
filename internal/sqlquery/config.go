@@ -89,6 +89,7 @@ type Query struct {
 	Logs               []LogsCfg   `mapstructure:"logs"`
 	TrackingColumn     string      `mapstructure:"tracking_column"`
 	TrackingStartValue string      `mapstructure:"tracking_start_value"`
+	TrackingStartQuery string      `mapstructure:"tracking_start_query"`
 	TrackingStorageKey string      `mapstructure:"tracking_storage_key"`
 	IgnoreNullValues   bool        `mapstructure:"ignore_null_values"`
 }
@@ -100,6 +101,9 @@ func (q Query) Validate() error {
 	}
 	if len(q.Logs) == 0 && len(q.Metrics) == 0 {
 		errs = append(errs, errors.New("at least one of 'query.logs' and 'query.metrics' must not be empty"))
+	}
+	if q.TrackingStartQuery != "" && q.TrackingColumn == "" {
+		errs = append(errs, errors.New("'query.tracking_start_query' requires 'query.tracking_column'"))
 	}
 	for _, logs := range q.Logs {
 		if err := logs.Validate(); err != nil {

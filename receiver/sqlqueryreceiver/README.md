@@ -93,6 +93,9 @@ Additionally, each `query` section supports the following properties:
   See the below section [Tracking processed results](#tracking-processed-results).
 - `tracking_start_value` (optional, default `""`) Applies only to logs. In case of a parameterized query, defines the initial value for the parameter.
   See the below section [Tracking processed results](#tracking-processed-results).
+- `tracking_start_query` (optional, default `""`) Applies only to logs. A query that returns one value, for example `select max(id) from my_logs`.
+  When no tracking value is stored yet, the receiver runs it before the first collection and uses the result as the initial value for the parameter.
+  If it returns no row or NULL, `tracking_start_value` is used.
 - `tracking_storage_key` (optional, default `""`) Applies only to logs. The key under which the tracking value is kept in the `storage` extension.
   By default the key contains the text of the query, so a changed query starts again from `tracking_start_value`. The key must be unique among the queries of the receiver.
 - `ignore_null_values` (optional, default `false`) When set to `true`, suppresses warning logs about NULL values encountered in query result columns. This is useful when queries return NULL in columns that are not referenced in the metric or log configuration.

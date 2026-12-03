@@ -274,6 +274,7 @@ type logsQueryReceiver struct {
 
 	db                   *sql.DB
 	client               sqlquery.ValueDbClient
+	trackingStartClient  sqlquery.ValueDbClient
 	trackingValue        string
 	pendingTrackingValue string
 	// TODO: Extract persistence into its own component
@@ -317,39 +318,78 @@ func (queryReceiver *logsQueryReceiver) start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to open db connection: %w", err)
 	}
-	client, ok := queryReceiver.createClient(sqlquery.DbWrapper{Db: queryReceiver.db}, queryReceiver.query.SQL, queryReceiver.logger, queryReceiver.telemetry).(sqlquery.ValueDbClient)
-	if !ok {
-		return errors.New("db client cannot query typed rows")
+	queryReceiver.client, err = queryReceiver.newClient(queryReceiver.query.SQL)
+	if err != nil {
+		return err
 	}
-	queryReceiver.client = client
 
-	queryReceiver.trackingValue = queryReceiver.retrieveTrackingValue(ctx)
+	var stored bool
+	queryReceiver.trackingValue, stored = queryReceiver.retrieveTrackingValue(ctx)
+	if !stored && queryReceiver.query.TrackingStartQuery != "" {
+		queryReceiver.trackingStartClient, err = queryReceiver.newClient(queryReceiver.query.TrackingStartQuery)
+	}
 
-	return nil
+	return err
+}
+
+func (queryReceiver *logsQueryReceiver) newClient(sql string) (sqlquery.ValueDbClient, error) {
+	client, ok := queryReceiver.createClient(sqlquery.DbWrapper{Db: queryReceiver.db}, sql, queryReceiver.logger, queryReceiver.telemetry).(sqlquery.ValueDbClient)
+	if !ok {
+		return nil, errors.New("db client cannot query typed rows")
+	}
+	return client, nil
 }
 
 // retrieveTrackingValue retrieves the tracking value from storage, if storage is configured.
 // Otherwise, it returns the tracking value configured in `tracking_start_value`.
-func (queryReceiver *logsQueryReceiver) retrieveTrackingValue(ctx context.Context) string {
+func (queryReceiver *logsQueryReceiver) retrieveTrackingValue(ctx context.Context) (string, bool) {
 	trackingValueFromConfig := queryReceiver.query.TrackingStartValue
 	if queryReceiver.storageClient == nil {
-		return trackingValueFromConfig
+		return trackingValueFromConfig, false
 	}
 
 	storedTrackingValueBytes, err := queryReceiver.storageClient.Get(ctx, queryReceiver.trackingValueStorageKey)
 	if err != nil || storedTrackingValueBytes == nil {
-		return trackingValueFromConfig
+		return trackingValueFromConfig, false
 	}
 
-	return string(storedTrackingValueBytes)
+	return string(storedTrackingValueBytes), true
+}
+
+func (queryReceiver *logsQueryReceiver) queryTrackingStartValue(ctx context.Context) error {
+	if queryReceiver.trackingStartClient == nil {
+		return nil
+	}
+	rows, err := queryReceiver.trackingStartClient.QueryValueRows(ctx)
+	if err != nil && !errors.Is(err, sqlquery.ErrNullValueWarning) {
+		return fmt.Errorf("tracking start query: %w", err)
+	}
+	trackingValue := queryReceiver.trackingValue
+	if len(rows) > 0 {
+		for _, value := range rows[0].All() {
+			trackingValue = value.AsString()
+		}
+	}
+	if queryReceiver.storageClient != nil {
+		err = queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(trackingValue))
+		if err != nil {
+			return err
+		}
+	}
+	queryReceiver.trackingValue = trackingValue
+	queryReceiver.trackingStartClient = nil
+	return nil
 }
 
 func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs, error) {
 	logs := plog.NewLogs()
+	err := queryReceiver.queryTrackingStartValue(ctx)
 	queryReceiver.pendingTrackingValue = queryReceiver.trackingValue
+	if err != nil {
+		return logs, err
+	}
 
 	var rows []pcommon.Map
-	var err error
 	observedAt := pcommon.NewTimestampFromTime(time.Now())
 	if queryReceiver.query.TrackingColumn != "" {
 		rows, err = queryReceiver.client.QueryValueRows(ctx, queryReceiver.trackingValue)

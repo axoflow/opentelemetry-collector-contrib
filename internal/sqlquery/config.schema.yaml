@@ -104,6 +104,8 @@ $defs:
         type: string
       tracking_column:
         type: string
+      tracking_start_query:
+        type: string
       tracking_start_value:
         type: string
       tracking_storage_key:
