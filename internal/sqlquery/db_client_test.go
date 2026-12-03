@@ -108,17 +108,29 @@ func TestDBSQLClient_Nulls_MultiRow(t *testing.T) {
 	}, rows[1])
 }
 
+func TestDBSQLClient_RowsErr(t *testing.T) {
+	cl := DbSQLClient{
+		Db:     fakeDB{rowVals: [][]any{{42}}, rowsErr: errors.New("connection reset")},
+		Logger: zap.NewNop(),
+	}
+	rows, err := cl.QueryRows(t.Context())
+	require.EqualError(t, err, "connection reset")
+	assert.Nil(t, rows)
+}
+
 type fakeDB struct {
 	rowVals [][]any
+	rowsErr error
 }
 
 func (db fakeDB) QueryContext(context.Context, string, ...any) (rows, error) {
-	return &fakeRows{vals: db.rowVals}, nil
+	return &fakeRows{vals: db.rowVals, err: db.rowsErr}, nil
 }
 
 type fakeRows struct {
 	vals [][]any
 	row  int
+	err  error
 }
 
 func (r *fakeRows) ColumnTypes() ([]colType, error) {
@@ -140,6 +152,10 @@ func (r *fakeRows) Scan(dest ...any) error {
 	}
 	r.row++
 	return nil
+}
+
+func (r *fakeRows) Err() error {
+	return r.err
 }
 
 func (*fakeRows) Close() error {
