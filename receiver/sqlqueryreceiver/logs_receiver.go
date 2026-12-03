@@ -226,6 +226,12 @@ func (receiver *logsReceiver) collect() {
 		receiver.obsrecv.EndLogsOp(ctx, metadata.Type.String(), logRecordCount, err)
 		if err != nil {
 			receiver.settings.Logger.Error("failed to send logs", zap.Error(err))
+			return
+		}
+		for _, queryReceiver := range receiver.queryReceivers {
+			if err := queryReceiver.storeTrackingValue(context.Background()); err != nil {
+				receiver.settings.Logger.Error("failed to store tracking value", zap.Error(err), zap.String("query", queryReceiver.ID()))
+			}
 		}
 	}
 }
@@ -265,9 +271,10 @@ type logsQueryReceiver struct {
 	logger       *zap.Logger
 	telemetry    sqlquery.TelemetryConfig
 
-	db            *sql.DB
-	client        sqlquery.DbClient
-	trackingValue string
+	db                   *sql.DB
+	client               sqlquery.DbClient
+	trackingValue        string
+	pendingTrackingValue string
 	// TODO: Extract persistence into its own component
 	storageClient           storage.Client
 	trackingValueStorageKey string
@@ -331,6 +338,7 @@ func (queryReceiver *logsQueryReceiver) retrieveTrackingValue(ctx context.Contex
 
 func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs, error) {
 	logs := plog.NewLogs()
+	queryReceiver.pendingTrackingValue = queryReceiver.trackingValue
 
 	var rows []sqlquery.StringMap
 	var err error
@@ -358,26 +366,23 @@ func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs,
 			logRecord := scopeLogs.AppendEmpty()
 			errs = append(errs, rowToLog(row, logsConfig, logRecord))
 			logRecord.SetObservedTimestamp(observedAt)
-			if logsConfigIndex == 0 {
-				errs = append(errs, queryReceiver.storeTrackingValue(ctx, row))
+			if logsConfigIndex == 0 && queryReceiver.query.TrackingColumn != "" {
+				queryReceiver.pendingTrackingValue = row[queryReceiver.query.TrackingColumn]
 			}
 		}
 	}
 	return logs, errors.Join(errs...)
 }
 
-func (queryReceiver *logsQueryReceiver) storeTrackingValue(ctx context.Context, row sqlquery.StringMap) error {
-	if queryReceiver.query.TrackingColumn == "" {
+func (queryReceiver *logsQueryReceiver) storeTrackingValue(ctx context.Context) error {
+	if queryReceiver.pendingTrackingValue == queryReceiver.trackingValue {
 		return nil
 	}
-	queryReceiver.trackingValue = row[queryReceiver.query.TrackingColumn]
-	if queryReceiver.storageClient != nil {
-		err := queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(queryReceiver.trackingValue))
-		if err != nil {
-			return err
-		}
+	queryReceiver.trackingValue = queryReceiver.pendingTrackingValue
+	if queryReceiver.storageClient == nil {
+		return nil
 	}
-	return nil
+	return queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(queryReceiver.trackingValue))
 }
 
 func rowToLog(row sqlquery.StringMap, config sqlquery.LogsCfg, logRecord plog.LogRecord) error {

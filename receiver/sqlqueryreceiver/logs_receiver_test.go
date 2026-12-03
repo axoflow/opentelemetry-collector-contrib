@@ -5,6 +5,7 @@ package sqlqueryreceiver // import "github.com/open-telemetry/opentelemetry-coll
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,13 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/component/componenttest"
+	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/receiver/receivertest"
 	"go.opentelemetry.io/collector/scraper/scraperhelper"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/storage/storagetest"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/internal/sqlquery"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/sqlqueryreceiver/internal/metadata"
 )
@@ -322,6 +326,77 @@ func TestStatusReportingLogs(t *testing.T) {
 	}
 
 	require.NoError(t, receiver.Shutdown(ctx))
+}
+
+type trackingDBClient struct {
+	rows           []sqlquery.StringMap
+	trackingValues []any
+}
+
+func (c *trackingDBClient) QueryRows(_ context.Context, args ...any) ([]sqlquery.StringMap, error) {
+	c.trackingValues = append(c.trackingValues, args...)
+	return c.rows, nil
+}
+
+func TestLogsReceiver_TrackingValueStoredAfterConsume(t *testing.T) {
+	client := &trackingDBClient{rows: []sqlquery.StringMap{{"id": "1"}, {"id": "2"}}}
+	createReceiver := createLogsReceiverFunc(fakeDBConnect, func(sqlquery.Db, string, *zap.Logger, sqlquery.TelemetryConfig) sqlquery.DbClient {
+		return client
+	})
+
+	consumeErr := errors.New("refused")
+	nextConsumer, err := consumer.NewLogs(func(context.Context, plog.Logs) error {
+		return consumeErr
+	})
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	storageID := storagetest.NewStorageID("test")
+	receiver, err := createReceiver(
+		ctx,
+		receivertest.NewNopSettings(metadata.Type),
+		&Config{
+			Config: sqlquery.Config{
+				ControllerConfig: scraperhelper.ControllerConfig{
+					CollectionInterval: time.Hour,
+				},
+				Driver:     "postgres",
+				DataSource: "my-datasource",
+				StorageID:  &storageID,
+				Queries: []sqlquery.Query{{
+					SQL:                "select * from foo where id > $1",
+					TrackingColumn:     "id",
+					TrackingStartValue: "0",
+					Logs: []sqlquery.LogsCfg{{
+						BodyColumn: "id",
+					}},
+				}},
+			},
+		},
+		nextConsumer,
+	)
+	require.NoError(t, err)
+	require.NoError(t, receiver.Start(ctx, storagetest.NewStorageHost().WithInMemoryStorageExtension("test")))
+	defer func() {
+		require.NoError(t, receiver.Shutdown(ctx))
+	}()
+
+	rcv := receiver.(*logsReceiver)
+	storedTrackingValue := func() string {
+		value, getErr := rcv.storageClient.Get(ctx, rcv.queryReceivers[0].trackingValueStorageKey)
+		require.NoError(t, getErr)
+		return string(value)
+	}
+
+	rcv.collect()
+	assert.Empty(t, storedTrackingValue())
+
+	consumeErr = nil
+	rcv.collect()
+	assert.Equal(t, "2", storedTrackingValue())
+
+	rcv.collect()
+	assert.Equal(t, []any{"0", "0", "2"}, client.trackingValues)
 }
 
 // blockingDBClient blocks in QueryRows until the provided context is done,
