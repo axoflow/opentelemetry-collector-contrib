@@ -154,7 +154,7 @@ func (receiver *logsReceiver) startCollecting() {
 			timer := time.NewTimer(initialDelay)
 			select {
 			case <-timer.C:
-				receiver.collect()
+				receiver.follow()
 			case <-receiver.shutdownRequested:
 				timer.Stop()
 				return
@@ -166,7 +166,7 @@ func (receiver *logsReceiver) startCollecting() {
 		for {
 			select {
 			case <-collectionIntervalTicker.C:
-				receiver.collect()
+				receiver.follow()
 			case <-receiver.shutdownRequested:
 				collectionIntervalTicker.Stop()
 				return
@@ -175,7 +175,17 @@ func (receiver *logsReceiver) startCollecting() {
 	}()
 }
 
-func (receiver *logsReceiver) collect() {
+func (receiver *logsReceiver) follow() {
+	for receiver.collect() && receiver.config.FastFollow {
+		select {
+		case <-receiver.shutdownRequested:
+			return
+		default:
+		}
+	}
+}
+
+func (receiver *logsReceiver) collect() bool {
 	type collectResult struct {
 		logs plog.Logs
 		err  error
@@ -210,7 +220,7 @@ func (receiver *logsReceiver) collect() {
 				collectErr = errors.Join(collectErr, result.err)
 			}
 		case <-receiver.shutdownRequested:
-			return
+			return false
 		}
 	}
 
@@ -227,7 +237,7 @@ func (receiver *logsReceiver) collect() {
 		receiver.obsrecv.EndLogsOp(ctx, metadata.Type.String(), logRecordCount, err)
 		if err != nil {
 			receiver.settings.Logger.Error("failed to send logs", zap.Error(err))
-			return
+			return false
 		}
 		for _, queryReceiver := range receiver.queryReceivers {
 			if err := queryReceiver.storeTrackingValue(context.Background()); err != nil {
@@ -235,6 +245,7 @@ func (receiver *logsReceiver) collect() {
 			}
 		}
 	}
+	return logRecordCount > 0 && collectErr == nil
 }
 
 func (receiver *logsReceiver) Shutdown(ctx context.Context) error {

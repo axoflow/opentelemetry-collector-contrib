@@ -459,6 +459,21 @@ func TestConfig_Validate_Multierr(t *testing.T) {
 	assert.ErrorContains(t, err, "metric config has unsupported aggregation: 'xcumulative'")
 }
 
+func TestConfig_Validate_FastFollow(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Config.Driver = "postgres"
+	cfg.Config.DataSource = "my-datasource"
+	cfg.Config.Queries = []sqlquery.Query{{
+		SQL:  "select * from foo",
+		Logs: []sqlquery.LogsCfg{{BodyColumn: "id"}},
+	}}
+	cfg.FastFollow = true
+	require.ErrorContains(t, cfg.Validate(), "'fast_follow' requires 'tracking_column' in every logs query")
+
+	cfg.Config.Queries[0].TrackingColumn = "id"
+	require.NoError(t, cfg.Validate())
+}
+
 func TestIsValidDriver(t *testing.T) {
 	tests := []struct {
 		name     string

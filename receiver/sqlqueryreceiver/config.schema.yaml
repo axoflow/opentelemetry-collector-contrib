@@ -3,6 +3,9 @@ properties:
   db_auth:
     description: DBAuth references an extension that supplies database credentials when opening PostgreSQL connections. It cannot be combined with a datasource string or a static password.
     $ref: /config/configdbauth.id
+  fast_follow:
+    description: FastFollow makes the logs receiver poll again at once while a poll returns rows.
+    type: boolean
   max_open_conn:
     description: The maximumn number of open connections to the sql server. <= 0 means unlimited
     type: integer

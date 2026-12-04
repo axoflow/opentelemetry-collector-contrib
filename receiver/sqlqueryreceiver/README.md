@@ -67,6 +67,8 @@ The SQL Query Receiver uses custom SQL queries to generate logs and/or metrics f
   - `telemetry.logs` (optional) Defines settings for the component's own logs.
     - `telemetry.logs.query` (optional, default `false`) If set to `true`, every time a SQL query is run, the text of the query and the values of its parameters will be logged together with the debug log `"Running query"`.
 - `max_open_conn` (optional, default `0`): The maximumn number of open connections to the sql server. <= 0 means unlimited
+- `fast_follow` (optional, default `false`): Applies only to logs. When `true`, the receiver queries again at once, without waiting for
+  `collection_interval`, as long as a collection returns rows and they are sent without error. Every logs query needs a `tracking_column`.
 
 For PostgreSQL, `db_auth` (optional) references a Collector extension implementing
 `dbauth.Provider`. The provider is resolved from the `extensions` map at receiver

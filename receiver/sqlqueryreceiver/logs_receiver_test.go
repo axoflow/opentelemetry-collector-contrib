@@ -686,3 +686,47 @@ func TestLogsQueryReceiver_TrackingColumnMissing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, value)
 }
+
+func TestLogsReceiver_FastFollow(t *testing.T) {
+	client := &sqlquery.FakeDBClient{
+		StringMaps: [][]sqlquery.StringMap{{{"id": "1"}}, {{"id": "2"}}, {}, {{"id": "3"}}},
+	}
+	createReceiver := createLogsReceiverFunc(fakeDBConnect, func(sqlquery.Db, string, *zap.Logger, sqlquery.TelemetryConfig) sqlquery.DbClient {
+		return client
+	})
+
+	ctx := t.Context()
+	sink := &consumertest.LogsSink{}
+	receiver, err := createReceiver(
+		ctx,
+		receivertest.NewNopSettings(metadata.Type),
+		&Config{
+			Config: sqlquery.Config{
+				ControllerConfig: scraperhelper.ControllerConfig{
+					CollectionInterval: time.Hour,
+				},
+				Driver:     "postgres",
+				DataSource: "my-datasource",
+				Queries: []sqlquery.Query{{
+					SQL:            "select * from foo where id > $1",
+					TrackingColumn: "id",
+					Logs: []sqlquery.LogsCfg{{
+						BodyColumn: "id",
+					}},
+				}},
+			},
+			FastFollow: true,
+		},
+		sink,
+	)
+	require.NoError(t, err)
+	require.NoError(t, receiver.Start(ctx, componenttest.NewNopHost()))
+	defer func() {
+		require.NoError(t, receiver.Shutdown(ctx))
+	}()
+
+	receiver.(*logsReceiver).follow()
+
+	assert.Equal(t, 3, client.RequestCounter)
+	assert.Equal(t, 2, sink.LogRecordCount())
+}
