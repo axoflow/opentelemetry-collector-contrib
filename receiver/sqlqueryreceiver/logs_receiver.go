@@ -405,6 +405,14 @@ func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs,
 		}
 	}
 
+	if queryReceiver.query.TrackingColumn != "" {
+		for _, row := range rows {
+			if _, found := row.Get(queryReceiver.query.TrackingColumn); !found {
+				return logs, fmt.Errorf("tracking_column '%s' not found in result set", queryReceiver.query.TrackingColumn)
+			}
+		}
+	}
+
 	var errs []error
 	scope := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty()
 	scope.Scope().SetName(metadata.ScopeName)

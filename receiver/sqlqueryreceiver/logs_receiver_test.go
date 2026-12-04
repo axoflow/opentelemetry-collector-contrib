@@ -662,3 +662,27 @@ func TestLogsQueryReceiver_TrackingStartQueryWithoutResult(t *testing.T) {
 	assert.Equal(t, "0", string(value))
 	assert.Equal(t, []any{"0"}, client.trackingValues)
 }
+
+func TestLogsQueryReceiver_TrackingColumnMissing(t *testing.T) {
+	ctx := t.Context()
+	storageClient := storagetest.NewInMemoryClient(component.KindReceiver, component.NewID(metadata.Type), "")
+	queryReceiver := logsQueryReceiver{
+		client:                  &trackingDBClient{rows: []map[string]any{{"id": int64(1)}, {"ID": int64(2)}}},
+		trackingValue:           "0",
+		storageClient:           storageClient,
+		trackingValueStorageKey: "position",
+		query: sqlquery.Query{
+			TrackingColumn: "id",
+			Logs:           []sqlquery.LogsCfg{{RowAsBody: true}},
+		},
+	}
+
+	logs, err := queryReceiver.collect(ctx)
+	require.ErrorContains(t, err, "tracking_column 'id' not found in result set")
+	assert.Zero(t, logs.LogRecordCount())
+	require.NoError(t, queryReceiver.storeTrackingValue(ctx))
+
+	value, err := storageClient.Get(ctx, "position")
+	require.NoError(t, err)
+	assert.Empty(t, value)
+}
