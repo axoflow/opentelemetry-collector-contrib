@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -153,7 +154,7 @@ func (receiver *logsReceiver) startCollecting() {
 			timer := time.NewTimer(initialDelay)
 			select {
 			case <-timer.C:
-				receiver.collect()
+				receiver.follow()
 			case <-receiver.shutdownRequested:
 				timer.Stop()
 				return
@@ -165,7 +166,7 @@ func (receiver *logsReceiver) startCollecting() {
 		for {
 			select {
 			case <-collectionIntervalTicker.C:
-				receiver.collect()
+				receiver.follow()
 			case <-receiver.shutdownRequested:
 				collectionIntervalTicker.Stop()
 				return
@@ -174,7 +175,17 @@ func (receiver *logsReceiver) startCollecting() {
 	}()
 }
 
-func (receiver *logsReceiver) collect() {
+func (receiver *logsReceiver) follow() {
+	for receiver.collect() && receiver.config.FastFollow {
+		select {
+		case <-receiver.shutdownRequested:
+			return
+		default:
+		}
+	}
+}
+
+func (receiver *logsReceiver) collect() bool {
 	type collectResult struct {
 		logs plog.Logs
 		err  error
@@ -209,7 +220,7 @@ func (receiver *logsReceiver) collect() {
 				collectErr = errors.Join(collectErr, result.err)
 			}
 		case <-receiver.shutdownRequested:
-			return
+			return false
 		}
 	}
 
@@ -226,8 +237,15 @@ func (receiver *logsReceiver) collect() {
 		receiver.obsrecv.EndLogsOp(ctx, metadata.Type.String(), logRecordCount, err)
 		if err != nil {
 			receiver.settings.Logger.Error("failed to send logs", zap.Error(err))
+			return false
+		}
+		for _, queryReceiver := range receiver.queryReceivers {
+			if err := queryReceiver.storeTrackingValue(context.Background()); err != nil {
+				receiver.settings.Logger.Error("failed to store tracking value", zap.Error(err), zap.String("query", queryReceiver.ID()))
+			}
 		}
 	}
+	return logRecordCount > 0 && collectErr == nil
 }
 
 func (receiver *logsReceiver) Shutdown(ctx context.Context) error {
@@ -265,9 +283,11 @@ type logsQueryReceiver struct {
 	logger       *zap.Logger
 	telemetry    sqlquery.TelemetryConfig
 
-	db            *sql.DB
-	client        sqlquery.DbClient
-	trackingValue string
+	db                   *sql.DB
+	client               sqlquery.ValueDbClient
+	trackingStartClient  sqlquery.ValueDbClient
+	trackingValue        string
+	pendingTrackingValue string
 	// TODO: Extract persistence into its own component
 	storageClient           storage.Client
 	trackingValueStorageKey string
@@ -293,6 +313,9 @@ func newLogsQueryReceiver(
 	}
 	queryReceiver.trackingValue = queryReceiver.query.TrackingStartValue
 	queryReceiver.trackingValueStorageKey = fmt.Sprintf("%s.%s", queryReceiver.id, "trackingValue")
+	if query.TrackingStorageKey != "" {
+		queryReceiver.trackingValueStorageKey = query.TrackingStorageKey
+	}
 	return queryReceiver
 }
 
@@ -306,39 +329,83 @@ func (queryReceiver *logsQueryReceiver) start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to open db connection: %w", err)
 	}
-	queryReceiver.client = queryReceiver.createClient(sqlquery.DbWrapper{Db: queryReceiver.db}, queryReceiver.query.SQL, queryReceiver.logger, queryReceiver.telemetry)
+	queryReceiver.client, err = queryReceiver.newClient(queryReceiver.query.SQL)
+	if err != nil {
+		return err
+	}
 
-	queryReceiver.trackingValue = queryReceiver.retrieveTrackingValue(ctx)
+	var stored bool
+	queryReceiver.trackingValue, stored = queryReceiver.retrieveTrackingValue(ctx)
+	if !stored && queryReceiver.query.TrackingStartQuery != "" {
+		queryReceiver.trackingStartClient, err = queryReceiver.newClient(queryReceiver.query.TrackingStartQuery)
+	}
 
-	return nil
+	return err
+}
+
+func (queryReceiver *logsQueryReceiver) newClient(sql string) (sqlquery.ValueDbClient, error) {
+	client, ok := queryReceiver.createClient(sqlquery.DbWrapper{Db: queryReceiver.db}, sql, queryReceiver.logger, queryReceiver.telemetry).(sqlquery.ValueDbClient)
+	if !ok {
+		return nil, errors.New("db client cannot query typed rows")
+	}
+	return client, nil
 }
 
 // retrieveTrackingValue retrieves the tracking value from storage, if storage is configured.
 // Otherwise, it returns the tracking value configured in `tracking_start_value`.
-func (queryReceiver *logsQueryReceiver) retrieveTrackingValue(ctx context.Context) string {
+func (queryReceiver *logsQueryReceiver) retrieveTrackingValue(ctx context.Context) (string, bool) {
 	trackingValueFromConfig := queryReceiver.query.TrackingStartValue
 	if queryReceiver.storageClient == nil {
-		return trackingValueFromConfig
+		return trackingValueFromConfig, false
 	}
 
 	storedTrackingValueBytes, err := queryReceiver.storageClient.Get(ctx, queryReceiver.trackingValueStorageKey)
 	if err != nil || storedTrackingValueBytes == nil {
-		return trackingValueFromConfig
+		return trackingValueFromConfig, false
 	}
 
-	return string(storedTrackingValueBytes)
+	return string(storedTrackingValueBytes), true
+}
+
+func (queryReceiver *logsQueryReceiver) queryTrackingStartValue(ctx context.Context) error {
+	if queryReceiver.trackingStartClient == nil {
+		return nil
+	}
+	rows, err := queryReceiver.trackingStartClient.QueryValueRows(ctx)
+	if err != nil && !errors.Is(err, sqlquery.ErrNullValueWarning) {
+		return fmt.Errorf("tracking start query: %w", err)
+	}
+	trackingValue := queryReceiver.trackingValue
+	if len(rows) > 0 {
+		for _, value := range rows[0].All() {
+			trackingValue = value.AsString()
+		}
+	}
+	if queryReceiver.storageClient != nil {
+		err = queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(trackingValue))
+		if err != nil {
+			return err
+		}
+	}
+	queryReceiver.trackingValue = trackingValue
+	queryReceiver.trackingStartClient = nil
+	return nil
 }
 
 func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs, error) {
 	logs := plog.NewLogs()
+	err := queryReceiver.queryTrackingStartValue(ctx)
+	queryReceiver.pendingTrackingValue = queryReceiver.trackingValue
+	if err != nil {
+		return logs, err
+	}
 
-	var rows []sqlquery.StringMap
-	var err error
+	var rows []pcommon.Map
 	observedAt := pcommon.NewTimestampFromTime(time.Now())
 	if queryReceiver.query.TrackingColumn != "" {
-		rows, err = queryReceiver.client.QueryRows(ctx, queryReceiver.trackingValue)
+		rows, err = queryReceiver.client.QueryValueRows(ctx, queryReceiver.trackingValue)
 	} else {
-		rows, err = queryReceiver.client.QueryRows(ctx)
+		rows, err = queryReceiver.client.QueryValueRows(ctx)
 	}
 	if err != nil {
 		if !errors.Is(err, sqlquery.ErrNullValueWarning) {
@@ -349,49 +416,87 @@ func (queryReceiver *logsQueryReceiver) collect(ctx context.Context) (plog.Logs,
 		}
 	}
 
+	if queryReceiver.query.TrackingColumn != "" {
+		for _, row := range rows {
+			if _, found := row.Get(queryReceiver.query.TrackingColumn); !found {
+				return logs, fmt.Errorf("tracking_column '%s' not found in result set", queryReceiver.query.TrackingColumn)
+			}
+		}
+	}
+
 	var errs []error
 	scope := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty()
 	scope.Scope().SetName(metadata.ScopeName)
 	scopeLogs := scope.LogRecords()
 	for logsConfigIndex, logsConfig := range queryReceiver.query.Logs {
+		var location *time.Location
+		if logsConfig.TimeZone != "" {
+			location, _ = time.LoadLocation(logsConfig.TimeZone)
+		}
 		for _, row := range rows {
 			logRecord := scopeLogs.AppendEmpty()
-			errs = append(errs, rowToLog(row, logsConfig, logRecord))
+			errs = append(errs, rowToLog(row, logsConfig, location, logRecord))
 			logRecord.SetObservedTimestamp(observedAt)
-			if logsConfigIndex == 0 {
-				errs = append(errs, queryReceiver.storeTrackingValue(ctx, row))
+			if logsConfigIndex == 0 && queryReceiver.query.TrackingColumn != "" {
+				queryReceiver.pendingTrackingValue, _ = columnText(row, queryReceiver.query.TrackingColumn)
 			}
 		}
 	}
 	return logs, errors.Join(errs...)
 }
 
-func (queryReceiver *logsQueryReceiver) storeTrackingValue(ctx context.Context, row sqlquery.StringMap) error {
-	if queryReceiver.query.TrackingColumn == "" {
+func (queryReceiver *logsQueryReceiver) storeTrackingValue(ctx context.Context) error {
+	if queryReceiver.pendingTrackingValue == queryReceiver.trackingValue {
 		return nil
 	}
-	queryReceiver.trackingValue = row[queryReceiver.query.TrackingColumn]
-	if queryReceiver.storageClient != nil {
-		err := queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(queryReceiver.trackingValue))
-		if err != nil {
-			return err
-		}
+	queryReceiver.trackingValue = queryReceiver.pendingTrackingValue
+	if queryReceiver.storageClient == nil {
+		return nil
 	}
-	return nil
+	return queryReceiver.storageClient.Set(ctx, queryReceiver.trackingValueStorageKey, []byte(queryReceiver.trackingValue))
 }
 
-func rowToLog(row sqlquery.StringMap, config sqlquery.LogsCfg, logRecord plog.LogRecord) error {
-	var errs []error
-	value, found := row[config.BodyColumn]
+func columnText(row pcommon.Map, columnName string) (string, bool) {
+	value, found := row.Get(columnName)
 	if !found {
-		errs = append(errs, fmt.Errorf("rowToLog: body_column '%s' not found in result set", config.BodyColumn))
-	} else {
+		return "", false
+	}
+	return value.AsString(), true
+}
+
+func columnTime(text string, location *time.Location) (time.Time, error) {
+	if seconds, err := strconv.ParseFloat(text, 64); err == nil {
+		return time.Unix(0, int64(seconds*float64(time.Second))), nil
+	}
+	timestamp, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil || location == nil {
+		return timestamp, err
+	}
+	return time.Date(timestamp.Year(), timestamp.Month(), timestamp.Day(), timestamp.Hour(), timestamp.Minute(), timestamp.Second(), timestamp.Nanosecond(), location), nil
+}
+
+func rowToLog(row pcommon.Map, config sqlquery.LogsCfg, location *time.Location, logRecord plog.LogRecord) error {
+	var errs []error
+	if config.RowAsBody {
+		row.CopyTo(logRecord.Body().SetEmptyMap())
+	} else if value, found := columnText(row, config.BodyColumn); found {
 		logRecord.Body().SetStr(value)
+	} else {
+		errs = append(errs, fmt.Errorf("rowToLog: body_column '%s' not found in result set", config.BodyColumn))
+	}
+	if config.TimeColumn != "" {
+		value, _ := columnText(row, config.TimeColumn)
+		timestamp, err := columnTime(value, location)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("rowToLog: time_column '%s': %w", config.TimeColumn, err))
+		} else {
+			logRecord.SetTimestamp(pcommon.NewTimestampFromTime(timestamp))
+		}
 	}
 	attrs := logRecord.Attributes()
 
 	for _, columnName := range config.AttributeColumns {
-		if attrVal, found := row[columnName]; found {
+		if attrVal, found := columnText(row, columnName); found {
 			attrs.PutStr(columnName, attrVal)
 		} else {
 			errs = append(errs, fmt.Errorf("rowToLog: attribute_column '%s' not found in result set", columnName))

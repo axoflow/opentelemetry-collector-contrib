@@ -67,6 +67,8 @@ The SQL Query Receiver uses custom SQL queries to generate logs and/or metrics f
   - `telemetry.logs` (optional) Defines settings for the component's own logs.
     - `telemetry.logs.query` (optional, default `false`) If set to `true`, every time a SQL query is run, the text of the query and the values of its parameters will be logged together with the debug log `"Running query"`.
 - `max_open_conn` (optional, default `0`): The maximumn number of open connections to the sql server. <= 0 means unlimited
+- `fast_follow` (optional, default `false`): Applies only to logs. When `true`, the receiver queries again at once, without waiting for
+  `collection_interval`, as long as a collection returns rows and they are sent without error. Every logs query needs a `tracking_column`.
 
 For PostgreSQL, `db_auth` (optional) references a Collector extension implementing
 `dbauth.Provider`. The provider is resolved from the `extensions` map at receiver
@@ -93,6 +95,11 @@ Additionally, each `query` section supports the following properties:
   See the below section [Tracking processed results](#tracking-processed-results).
 - `tracking_start_value` (optional, default `""`) Applies only to logs. In case of a parameterized query, defines the initial value for the parameter.
   See the below section [Tracking processed results](#tracking-processed-results).
+- `tracking_start_query` (optional, default `""`) Applies only to logs. A query that returns one value, for example `select max(id) from my_logs`.
+  When no tracking value is stored yet, the receiver runs it before the first collection and uses the result as the initial value for the parameter.
+  If it returns no row or NULL, `tracking_start_value` is used.
+- `tracking_storage_key` (optional, default `""`) Applies only to logs. The key under which the tracking value is kept in the `storage` extension.
+  By default the key contains the text of the query, so a changed query starts again from `tracking_start_value`. The key must be unique among the queries of the receiver.
 - `ignore_null_values` (optional, default `false`) When set to `true`, suppresses warning logs about NULL values encountered in query result columns. This is useful when queries return NULL in columns that are not referenced in the metric or log configuration.
 - `attribute_columns`(optional): a list of column names in the returned dataset used to set attributes on the signal.
   These attributes may be case-sensitive, depending on the driver (e.g. Oracle DB).
@@ -238,7 +245,16 @@ the [go-mssqldb Azure AD documentation](https://github.com/microsoft/go-mssqldb/
 
 The `logs` section is in development.
 
-- `body_column` (required) defines the column to use as the log record's body.
+- `body_column` defines the column to use as the log record's body.
+- `row_as_body` (default `false`) when `true`, the log record's body is a map of all columns of the row, in the order of the result set.
+  Integer, floating point and boolean columns keep their type, date and time columns become RFC 3339 text,
+  binary columns become text when they are valid UTF-8 and hexadecimal text otherwise. NULL columns are left out.
+- `time_column` (optional) defines the column that gives the log record's timestamp. It must be a date and time column,
+  text in RFC 3339 format, or a number of seconds since the Unix epoch. Without it the record has only an observed timestamp.
+- `time_zone` (optional, default UTC) an IANA time zone name, for example `Europe/Budapest`. The date and time of `time_column`
+  is read as local time in this zone. Use it for columns that store local time without a zone. It does not apply to Unix seconds.
+
+Exactly one of `body_column` and `row_as_body` must be set.
 
 ##### Tracking processed results
 
@@ -250,6 +266,7 @@ To prevent reading the same rows on every collection interval, use a parameteriz
 together with the `tracking_start_value` and `tracking_column` configuration properties.
 The receiver will use the configured `tracking_start_value` as the value for the query parameter when running the query for the first time.
 After each query run, the receiver will store the value of the `tracking_column` from the last row of the result set and use it as the value for the query parameter on next collection interval. To prevent duplicate log downloads, make sure to sort the query results in ascending order by the tracking_column value.
+The result set must have the `tracking_column`, under exactly this name. If a row has no value in it, the collection fails and no logs are sent.
 
 Note that the notation for the parameter depends on the database backend. For example in MySQL this is `?`, in PostgreSQL this is `$1`, in Oracle this is any string identifier starting with a colon `:`, for example `:my_parameter`.
 

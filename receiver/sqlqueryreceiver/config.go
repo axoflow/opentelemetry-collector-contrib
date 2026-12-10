@@ -21,7 +21,8 @@ type Config struct {
 	// string or a static password.
 	DBAuth configdbauth.ID `mapstructure:"db_auth,omitempty"`
 	// The maximumn number of open connections to the sql server. <= 0 means unlimited
-	MaxOpenConn int `mapstructure:"max_open_conn"`
+	MaxOpenConn int  `mapstructure:"max_open_conn"`
+	FastFollow  bool `mapstructure:"fast_follow"`
 
 	// prevent unkeyed literal initialization
 	_ struct{}
@@ -30,6 +31,11 @@ type Config struct {
 func (cfg *Config) Validate() error {
 	if err := cfg.Config.Validate(); err != nil {
 		return err
+	}
+	for _, query := range cfg.Config.Queries {
+		if cfg.FastFollow && len(query.Logs) > 0 && query.TrackingColumn == "" {
+			return errors.New("'fast_follow' requires 'tracking_column' in every logs query")
+		}
 	}
 	if cfg.DBAuth.IsEmpty() {
 		return nil

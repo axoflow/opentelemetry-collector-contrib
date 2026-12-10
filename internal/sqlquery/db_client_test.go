@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,23 +109,81 @@ func TestDBSQLClient_Nulls_MultiRow(t *testing.T) {
 	}, rows[1])
 }
 
+func TestDBSQLClient_RowsErr(t *testing.T) {
+	cl := DbSQLClient{
+		Db:     fakeDB{rowVals: [][]any{{42}}, rowsErr: errors.New("connection reset")},
+		Logger: zap.NewNop(),
+	}
+	rows, err := cl.QueryRows(t.Context())
+	require.EqualError(t, err, "connection reset")
+	assert.Nil(t, rows)
+}
+
+func TestDBSQLClient_ValueRows(t *testing.T) {
+	cl := DbSQLClient{
+		Db: fakeDB{
+			rowVals: [][]any{{
+				int64(42),
+				123.4,
+				"hello",
+				true,
+				time.Date(2026, 12, 4, 10, 20, 30, 500, time.UTC),
+				[]byte("4.1"),
+				[]byte("ab"),
+				[]byte{0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+				int32(7),
+				"12",
+				"1.5",
+				nil,
+			}},
+			typeNames: map[int]string{6: "VARBINARY", 7: "UNIQUEIDENTIFIER", 9: "NUMBER", 10: "NUMBER"},
+		},
+		Logger: zap.NewNop(),
+	}
+	rows, err := cl.QueryValueRows(t.Context())
+	require.ErrorIs(t, err, ErrNullValueWarning)
+	require.Len(t, rows, 1)
+	var columns []string
+	for column := range rows[0].All() {
+		columns = append(columns, column)
+	}
+	assert.Equal(t, []string{"col_0", "col_1", "col_2", "col_3", "col_4", "col_5", "col_6", "col_7", "col_8", "col_9", "col_10"}, columns)
+	assert.Equal(t, map[string]any{
+		"col_0":  int64(42),
+		"col_1":  123.4,
+		"col_2":  "hello",
+		"col_3":  true,
+		"col_4":  "2026-12-04T10:20:30.0000005Z",
+		"col_5":  "4.1",
+		"col_6":  "6162",
+		"col_7":  "00112233-4455-6677-8899-AABBCCDDEEFF",
+		"col_8":  "7",
+		"col_9":  int64(12),
+		"col_10": "1.5",
+	}, rows[0].AsRaw())
+}
+
 type fakeDB struct {
-	rowVals [][]any
+	rowVals   [][]any
+	rowsErr   error
+	typeNames map[int]string
 }
 
 func (db fakeDB) QueryContext(context.Context, string, ...any) (rows, error) {
-	return &fakeRows{vals: db.rowVals}, nil
+	return &fakeRows{vals: db.rowVals, err: db.rowsErr, typeNames: db.typeNames}, nil
 }
 
 type fakeRows struct {
-	vals [][]any
-	row  int
+	vals      [][]any
+	row       int
+	err       error
+	typeNames map[int]string
 }
 
 func (r *fakeRows) ColumnTypes() ([]colType, error) {
 	var out []colType
 	for i := 0; i < len(r.vals[0]); i++ {
-		out = append(out, fakeCol{fmt.Sprintf("col_%d", i)})
+		out = append(out, fakeCol{fmt.Sprintf("col_%d", i), r.typeNames[i]})
 	}
 	return out, nil
 }
@@ -142,14 +201,23 @@ func (r *fakeRows) Scan(dest ...any) error {
 	return nil
 }
 
+func (r *fakeRows) Err() error {
+	return r.err
+}
+
 func (*fakeRows) Close() error {
 	return nil
 }
 
 type fakeCol struct {
-	name string
+	name     string
+	typeName string
 }
 
 func (c fakeCol) Name() string {
 	return c.name
+}
+
+func (c fakeCol) DatabaseTypeName() string {
+	return c.typeName
 }

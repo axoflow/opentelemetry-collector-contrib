@@ -6,6 +6,7 @@ package sqlquery // import "github.com/open-telemetry/opentelemetry-collector-co
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configopaque"
@@ -88,6 +89,8 @@ type Query struct {
 	Logs               []LogsCfg   `mapstructure:"logs"`
 	TrackingColumn     string      `mapstructure:"tracking_column"`
 	TrackingStartValue string      `mapstructure:"tracking_start_value"`
+	TrackingStartQuery string      `mapstructure:"tracking_start_query"`
+	TrackingStorageKey string      `mapstructure:"tracking_storage_key"`
 	IgnoreNullValues   bool        `mapstructure:"ignore_null_values"`
 }
 
@@ -98,6 +101,9 @@ func (q Query) Validate() error {
 	}
 	if len(q.Logs) == 0 && len(q.Metrics) == 0 {
 		errs = append(errs, errors.New("at least one of 'query.logs' and 'query.metrics' must not be empty"))
+	}
+	if q.TrackingStartQuery != "" && q.TrackingColumn == "" {
+		errs = append(errs, errors.New("'query.tracking_start_query' requires 'query.tracking_column'"))
 	}
 	for _, logs := range q.Logs {
 		if err := logs.Validate(); err != nil {
@@ -115,13 +121,19 @@ func (q Query) Validate() error {
 
 type LogsCfg struct {
 	BodyColumn       string   `mapstructure:"body_column"`
+	RowAsBody        bool     `mapstructure:"row_as_body"`
+	TimeColumn       string   `mapstructure:"time_column"`
+	TimeZone         string   `mapstructure:"time_zone"`
 	AttributeColumns []string `mapstructure:"attribute_columns"`
 }
 
 func (config LogsCfg) Validate() error {
 	var errs []error
-	if config.BodyColumn == "" {
-		errs = append(errs, errors.New("'body_column' must not be empty"))
+	if (config.BodyColumn != "") == config.RowAsBody {
+		errs = append(errs, errors.New("exactly one of 'body_column' and 'row_as_body' must be set"))
+	}
+	if _, err := time.LoadLocation(config.TimeZone); err != nil {
+		errs = append(errs, fmt.Errorf("'time_zone': %w", err))
 	}
 	return errors.Join(errs...)
 }

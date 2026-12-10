@@ -18,11 +18,13 @@ type rows interface {
 	ColumnTypes() ([]colType, error)
 	Next() bool
 	Scan(dest ...any) error
+	Err() error
 	Close() error
 }
 
 type colType interface {
 	Name() string
+	DatabaseTypeName() string
 }
 
 type DbWrapper struct {
@@ -68,6 +70,10 @@ func (r rowsWrapper) Scan(dest ...any) error {
 	return r.rows.Scan(dest...)
 }
 
+func (r rowsWrapper) Err() error {
+	return r.rows.Err()
+}
+
 func (r rowsWrapper) Close() error {
 	return r.rows.Close()
 }
@@ -78,4 +84,8 @@ type colWrapper struct {
 
 func (c colWrapper) Name() string {
 	return c.ct.Name()
+}
+
+func (c colWrapper) DatabaseTypeName() string {
+	return c.ct.DatabaseTypeName()
 }
