@@ -59,6 +59,20 @@ type SQSConfig struct {
 	VisibilityTimeoutSeconds *int64 `mapstructure:"visibility_timeout_seconds"`
 }
 
+// PollingConfig makes the receiver follow a bucket that sends no notifications: it lists the
+// partitions from the start time up to now on every interval and reads the objects it has
+// not read yet.
+type PollingConfig struct {
+	// Interval is the time between two listings. Default is 5 minutes.
+	Interval time.Duration `mapstructure:"interval"`
+	// LateArrivalWindow is how long after its end a partition is still listed, for objects
+	// that are written late. Default is 2 hours.
+	LateArrivalWindow time.Duration `mapstructure:"late_arrival_window"`
+	// StorageID is the storage extension that keeps the checkpoint across restarts.
+	// Without it the checkpoint is in memory, and a restart starts over from the start time.
+	StorageID *component.ID `mapstructure:"storage"`
+}
+
 // Notifications groups optional notification sources.
 type Notifications struct {
 	OpAMP *component.ID `mapstructure:"opampextension"`
@@ -85,11 +99,16 @@ type Config struct {
 	Notifications Notifications      `mapstructure:"notifications"`
 	// SQS configures receiving S3 object change notifications via an SQS queue.
 	SQS *SQSConfig `mapstructure:"sqs"`
+	// Polling configures following the bucket by listing it on an interval.
+	// StartTime is optional in this mode and defaults to the first start of the receiver.
+	Polling *PollingConfig `mapstructure:"polling"`
 }
 
 const (
-	s3PartitionFormatDefault = "year=%Y/month=%m/day=%d/hour=%H/minute=%M"
-	defaultMaxUnmarshalSize  = 256 * 1024 * 1024
+	s3PartitionFormatDefault        = "year=%Y/month=%m/day=%d/hour=%H/minute=%M"
+	defaultMaxUnmarshalSize         = 256 * 1024 * 1024
+	defaultPollingInterval          = 5 * time.Minute
+	defaultPollingLateArrivalWindow = 2 * time.Hour
 )
 
 func createDefaultConfig() component.Config {
@@ -117,14 +136,33 @@ func (c Config) Validate() error {
 	hasStartTime := c.StartTime != ""
 	hasEndTime := c.EndTime != ""
 	hasSQS := c.SQS != nil
+	hasPolling := c.Polling != nil
 
-	if !hasStartTime && !hasEndTime && !hasSQS {
-		errs = multierr.Append(errs, errors.New("either starttime/endtime or sqs configuration must be provided"))
+	if !hasStartTime && !hasEndTime && !hasSQS && !hasPolling {
+		errs = multierr.Append(errs, errors.New("either starttime/endtime, sqs or polling configuration must be provided"))
 	}
 
-	// If one of StartTime/EndTime is specified, the other must also be specified
-	if hasStartTime && !hasEndTime {
+	// If one of StartTime/EndTime is specified, the other must also be specified,
+	// except in polling mode, which has a start and never ends.
+	if hasStartTime && !hasEndTime && !hasPolling {
 		errs = multierr.Append(errs, errors.New("when starttime is specified, endtime is required"))
+	}
+	if hasPolling {
+		if hasEndTime {
+			errs = multierr.Append(errs, errors.New("endtime and polling configuration cannot be used together"))
+		}
+		if hasSQS {
+			errs = multierr.Append(errs, errors.New("sqs and polling configuration cannot be used together"))
+		}
+		if c.Polling.Interval < 0 {
+			errs = multierr.Append(errs, errors.New("polling.interval must not be negative"))
+		}
+		if c.Polling.LateArrivalWindow < 0 {
+			errs = multierr.Append(errs, errors.New("polling.late_arrival_window must not be negative"))
+		}
+		if _, err := determineTimestep(c.S3Downloader.S3PartitionFormat); err != nil {
+			errs = multierr.Append(errs, err)
+		}
 	}
 	if !hasStartTime && hasEndTime {
 		errs = multierr.Append(errs, errors.New("when endtime is specified, starttime is required"))
