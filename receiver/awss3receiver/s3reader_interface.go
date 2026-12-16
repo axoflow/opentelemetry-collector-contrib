@@ -6,6 +6,8 @@ package awss3receiver // import "github.com/open-telemetry/opentelemetry-collect
 import (
 	"context"
 	"io"
+
+	"go.opentelemetry.io/collector/component"
 )
 
 // s3ObjectCallback is a function that processes a single S3 object content
@@ -16,4 +18,10 @@ type s3ObjectCallback func(ctx context.Context, key string, content io.Reader) e
 type s3Reader interface {
 	// readAll processes all S3 objects matching specified criteria and passes content to callback
 	readAll(ctx context.Context, telemetryType string, callback s3ObjectCallback) error
+}
+
+// hostStarter is implemented by a reader that needs the host, for example to reach an extension.
+type hostStarter interface {
+	// start is called before readAll
+	start(ctx context.Context, host component.Host, telemetryType string) error
 }

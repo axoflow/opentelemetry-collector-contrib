@@ -57,6 +57,11 @@ func newAWSS3Receiver(ctx context.Context, cfg *Config, telemetryType string, se
 
 	// Create the appropriate reader based on configuration
 	switch {
+	case cfg.Polling != nil:
+		reader, err = newS3PollingReader(ctx, settings.Logger, cfg, settings.ID)
+		if err != nil {
+			return nil, err
+		}
 	case cfg.StartTime != "" && cfg.EndTime != "":
 		reader, err = newS3TimeBasedReader(ctx, notifier, settings.Logger, cfg)
 		if err != nil {
@@ -68,7 +73,7 @@ func newAWSS3Receiver(ctx context.Context, cfg *Config, telemetryType string, se
 			return nil, err
 		}
 	default:
-		return nil, errors.New("invalid configuration: either time-based (StartTime/EndTime) or SQS-based configuration must be provided")
+		return nil, errors.New("invalid configuration: either time-based (StartTime/EndTime), SQS-based or polling configuration must be provided")
 	}
 
 	obsrecv, err := receiverhelper.NewObsReport(receiverhelper.ObsReportSettings{
@@ -105,6 +110,11 @@ func (r *awss3Receiver) Start(ctx context.Context, host component.Host) error {
 	r.extensions, err = newEncodingExtensions(r.encodingsConfig, host)
 	if err != nil {
 		return err
+	}
+	if starter, ok := r.reader.(hostStarter); ok {
+		if err = starter.start(ctx, host, r.telemetryType); err != nil {
+			return err
+		}
 	}
 
 	var cancelCtx context.Context
@@ -329,9 +339,38 @@ func (r *logsReceiver) processReceivedData(ctx context.Context, rcvr *awss3Recei
 	if err != nil {
 		return err
 	}
+	return r.consume(ctx, rcvr, format, logs)
+}
+
+// consume passes logs to the pipeline. When the reader tracks the progress of the object,
+// it first drops the records that an earlier read of the object delivered.
+func (r *logsReceiver) consume(ctx context.Context, rcvr *awss3Receiver, format string, logs plog.Logs) error {
+	progress := objectProgressFrom(ctx)
+	count := int64(logs.LogRecordCount())
+	if progress != nil && progress.skip > 0 {
+		drop := min(progress.skip, count)
+		progress.skip -= drop
+		logs.ResourceLogs().RemoveIf(func(rl plog.ResourceLogs) bool {
+			rl.ScopeLogs().RemoveIf(func(sl plog.ScopeLogs) bool {
+				sl.LogRecords().RemoveIf(func(plog.LogRecord) bool {
+					drop--
+					return drop >= 0
+				})
+				return sl.LogRecords().Len() == 0
+			})
+			return rl.ScopeLogs().Len() == 0
+		})
+		if logs.LogRecordCount() == 0 {
+			progress.accepted += count
+			return nil
+		}
+	}
 	obsCtx := rcvr.obsrecv.StartLogsOp(ctx)
-	err = r.consumer.ConsumeLogs(ctx, logs)
+	err := r.consumer.ConsumeLogs(ctx, logs)
 	rcvr.obsrecv.EndLogsOp(obsCtx, format, logs.LogRecordCount(), err)
+	if err == nil && progress != nil {
+		progress.accepted += count
+	}
 	return err
 }
 
@@ -350,10 +389,7 @@ func (r *logsReceiver) consumeStream(ctx context.Context, rcvr *awss3Receiver, f
 		if err != nil {
 			return err
 		}
-		obsCtx := rcvr.obsrecv.StartLogsOp(ctx)
-		err = r.consumer.ConsumeLogs(ctx, logs)
-		rcvr.obsrecv.EndLogsOp(obsCtx, format, logs.LogRecordCount(), err)
-		if err != nil {
+		if err = r.consume(ctx, rcvr, format, logs); err != nil {
 			return err
 		}
 	}

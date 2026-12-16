@@ -54,3 +54,24 @@ aws_s3/7:
     decompression: snappy
   starttime: "2024-01-31 15:00"
   endtime: "2024-02-03"
+aws_s3/8:
+  s3downloader:
+    s3_bucket: abucket
+    s3_prefix: org/dnslogs
+    s3_partition_format: "%Y-%m-%d"
+    s3_partition_timezone: UTC
+    file_prefix_include_telemetry_type: false
+  starttime: "2024-01-31T15:00:00Z"
+  polling:
+    interval: 1m
+    storage: file_storage
+aws_s3/9:
+  s3downloader:
+    s3_bucket: abucket
+  starttime: "2024-01-31 15:00"
+  endtime: "2024-02-03"
+  polling:
+    interval: 1m
+  sqs:
+    queue_url: "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue"
+    region: "us-east-1"

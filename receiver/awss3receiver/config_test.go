@@ -8,6 +8,7 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,6 +79,7 @@ func TestLoadConfig(t *testing.T) {
 	cm, err := confmaptest.LoadConf(filepath.Join("testdata", "config.yaml"))
 	require.NoError(t, err)
 	opampExtension := component.NewIDWithName(component.MustNewType("opamp"), "bar")
+	storageID := component.MustNewID("file_storage")
 	tests := []struct {
 		id           component.ID
 		expected     component.Config
@@ -85,7 +87,7 @@ func TestLoadConfig(t *testing.T) {
 	}{
 		{
 			id:           component.NewIDWithName(metadata.Type, ""),
-			errorMessage: "bucket is required; either starttime/endtime or sqs configuration must be provided",
+			errorMessage: "bucket is required; either starttime/endtime, sqs or polling configuration must be provided",
 		},
 		{
 			id:           component.NewIDWithName(metadata.Type, "1"),
@@ -196,6 +198,29 @@ func TestLoadConfig(t *testing.T) {
 		{
 			id:           component.NewIDWithName(metadata.Type, "7"),
 			errorMessage: `unsupported decompression type "snappy", valid values are: gzip, zstd, none`,
+		},
+		{
+			id: component.NewIDWithName(metadata.Type, "8"),
+			expected: &Config{
+				S3Downloader: S3DownloaderConfig{
+					Region:              "us-east-1",
+					S3Bucket:            "abucket",
+					S3Prefix:            "org/dnslogs",
+					S3PartitionFormat:   "%Y-%m-%d",
+					S3PartitionTimezone: "UTC",
+					EndpointPartitionID: "aws",
+					MaxUnmarshalSize:    defaultMaxUnmarshalSize,
+				},
+				StartTime: "2024-01-31T15:00:00Z",
+				Polling: &PollingConfig{
+					Interval:  time.Minute,
+					StorageID: &storageID,
+				},
+			},
+		},
+		{
+			id:           component.NewIDWithName(metadata.Type, "9"),
+			errorMessage: "endtime and polling configuration cannot be used together; sqs and polling configuration cannot be used together; starttime/endtime and sqs configuration cannot be used together",
 		},
 	}
 

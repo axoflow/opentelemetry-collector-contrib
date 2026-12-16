@@ -18,9 +18,10 @@ Receiver for retrieving telemetry data (traces, metrics, and logs) previously st
 The receiver supports:
 - **Traces, Metrics, and Logs** - All three OpenTelemetry signal types
 - **Multiple formats** - OTLP (JSON and Protocol Buffers), plus custom formats via encoding extensions
-- **Two retrieval modes**:
+- **Three retrieval modes**:
   - **Time-based**: Fetch data from a specific time range using S3 key partitioning
   - **Event-driven**: Process new objects as they arrive via SQS notifications
+  - **Polling**: Follow a bucket that sends no notifications by listing it on an interval
 
 ## Configuration
 
@@ -31,7 +32,7 @@ The following exporter configuration parameters are supported.
 
 | Name                    | Description                                                                                                                                | Default     | Required |
 |:------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------|-------------|----------|
-| `starttime`             | The time at which to start retrieving data.                                                                                                |             | Required if fetching by time |
+| `starttime`             | The time at which to start retrieving data.                                                                                                |             | Required if fetching by time, optional if polling |
 | `endtime`               | The time at which to stop retrieving data.                                                                                                 |             | Required if fetching by time |
 | `s3downloader:`         |                                                                                                                                            |             |          |
 | `region`                | AWS region.                                                                                                                                | "us-east-1" | Optional |
@@ -53,6 +54,10 @@ The following exporter configuration parameters are supported.
 | `max_number_of_messages`          | Maximum number of messages to retrieve in a single SQS request                                                                             | 10          | Optional |
 | `wait_time_seconds`             | Wait time in seconds for long polling SQS requests                                                                                         | 20          | Optional |
 | `visibility_timeout_seconds` | Sets the SQS visibility timeout and renews it while received messages are waiting or processing. Valid values: 1–43200. Requires `sqs:ChangeMessageVisibility`. | Queue default, without renewal | Optional |
+| `polling:`              |                                                                                                                                            |             |          |
+| `interval`              | Time between two listings of the bucket                                                                                                    | 5m          | Optional |
+| `late_arrival_window`   | How long after its end a partition is still listed, for objects that are written late                                                      | 2h          | Optional |
+| `storage`               | ID of the storage extension that keeps the checkpoint across restarts                                                                      |             | Optional |
 | `encodings:`            | An array of entries with the following properties:                                                                                         |             | Optional |
 | `extension`             | Extension to use for decoding a key with a matching suffix.                                                                                |             | Required |
 | `suffix`                | Key suffix to match against.                                                                                                               |             | Required |
@@ -61,10 +66,11 @@ The following exporter configuration parameters are supported.
 | `tag_object_after_ingestion`        | If enabled the receiver will attempt to tag the object after successfully ingesting it.                                                                  | false       | Optional |
 | `skip_ingesting_tagged_objects`        | If enabled the receiver will skip objects tagged by `tag_object_after_ingestion`. This can be used as a checkpointing mechanism, and requires an additional `s3:GetObjectTagging` permission                                                                  | false       | Optional |
 
-There are two modes of operation:
+There are three modes of operation:
 
 1. **Time Range Mode** - Specify `starttime` and `endtime` to fetch data from a specific time range.
 2. **SQS Message Mode** - Subscribe to SQS messages to process new objects as they arrive.
+3. **Polling Mode** - Specify `polling` to list the bucket on an interval and process the objects that are new.
 
 ### SQS Message Configuration
 
@@ -90,6 +96,49 @@ A renewal failure cancels processing of the affected message and leaves it avail
 its visibility timeout. Previously accepted data may be delivered again. Renewal cannot extend
 visibility beyond SQS's 12-hour limit from the original receive request. SQS provides at-least-once
 delivery, so renewal does not eliminate all possible duplicates.
+
+### Polling Configuration
+
+Use polling for a bucket you can read but cannot attach event notifications to, for example a
+bucket that a vendor manages for you. The receiver needs only `s3:ListBucket` and `s3:GetObject`.
+
+```yaml
+receivers:
+  aws_s3:
+    starttime: "2024-01-01 00:00"
+    s3downloader:
+      region: us-east-1
+      s3_bucket: vendor-managed-bucket
+      s3_prefix: org-folder/dnslogs
+      s3_partition_format: "%Y-%m-%d"
+      s3_partition_timezone: UTC
+      file_prefix_include_telemetry_type: false
+    polling:
+      interval: 5m
+      storage: file_storage
+```
+
+On every interval the receiver lists the partitions from `starttime` to now, with the same key
+layout as the time range mode (`s3_prefix`, `s3_partition_format`, `file_prefix`), and reads each
+object once. Objects last modified before `starttime` are skipped. Without `starttime` the
+receiver follows the bucket from the moment it first starts.
+
+A partition is no longer listed once it has ended for longer than `late_arrival_window` and all
+of its objects are read. An object that fails is tried again on every poll, and its partition
+stays listed until it succeeds.
+
+When the ETag of an object changes, the object is read again. For logs, the records that were
+already delivered are dropped from the new read, so an object that grew yields only its new
+records. For traces and metrics the whole object is delivered again.
+
+The checkpoint holds the ETag and the record count of every object in the listed partitions.
+Set `storage` to keep it across restarts. Without it a restart reads everything from `starttime`
+again, or from the restart time if `starttime` is not set.
+
+A `polling:` key without a value is read as unset; write `polling: {}` to use the defaults.
+
+`polling` cannot be combined with `endtime` or `sqs`. `tag_object_after_ingestion`,
+`skip_ingesting_tagged_objects` and `notifications` are not used in this mode.
 
 ### Time format for `starttime` and `endtime`
 The `starttime` and `endtime` fields are used to specify the time range for which to retrieve data.

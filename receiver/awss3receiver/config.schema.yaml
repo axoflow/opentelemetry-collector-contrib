@@ -16,6 +16,23 @@ $defs:
         x-pointer: true
         type: string
         x-customType: go.opentelemetry.io/collector/component.ID
+  polling_config:
+    description: 'PollingConfig makes the receiver follow a bucket that sends no notifications: it lists the partitions from the start time up to now on every interval and reads the objects it has not read yet.'
+    type: object
+    properties:
+      interval:
+        description: Interval is the time between two listings. Default is 5 minutes.
+        type: string
+        format: duration
+      late_arrival_window:
+        description: LateArrivalWindow is how long after its end a partition is still listed, for objects that are written late. Default is 2 hours.
+        type: string
+        format: duration
+      storage:
+        description: StorageID is the storage extension that keeps the checkpoint across restarts. Without it the checkpoint is in memory, and a restart starts over from the start time.
+        x-pointer: true
+        type: string
+        x-customType: go.opentelemetry.io/collector/component.ID
   s_3_downloader_config:
     description: S3DownloaderConfig contains aws s3 downloader related config to controls things like bucket, prefix, batching, connections, retries, etc.
     type: object
@@ -90,6 +107,10 @@ properties:
     type: string
   notifications:
     $ref: notifications
+  polling:
+    description: Polling configures following the bucket by listing it on an interval. StartTime is optional in this mode and defaults to the first start of the receiver.
+    x-pointer: true
+    $ref: polling_config
   s3downloader:
     $ref: s_3_downloader_config
   sqs:
