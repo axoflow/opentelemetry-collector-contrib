@@ -93,7 +93,7 @@ resourceLogs:
                           stringValue: 8QsIi8XYiGCTf9wDCAncwPM9QKnLiD3Suz4Gg6fcnNzKucKThMi2CYA67zvsIIF9BxHHs1ZPopka8xkHvWV1yem9xlB2NXGJ
                       - key: bytesTransferredOut
                         value:
-                          doubleValue: 0
+                          intValue: "0"
                       - key: SignatureVersion
                         value:
                           stringValue: SigV4
@@ -102,7 +102,7 @@ resourceLogs:
                           stringValue: TLS_AES_128_GCM_SHA256
                       - key: bytesTransferredIn
                         value:
-                          doubleValue: 576
+                          intValue: "576"
               - key: aws.resources
                 value:
                   arrayValue:

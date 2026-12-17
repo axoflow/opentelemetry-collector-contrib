@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -262,6 +264,72 @@ func TestCloudTrailLogUnmarshaler_UnmarshalAWSLogs_ReadError(t *testing.T) {
 	reader := &errorReader{err: errors.New("read failed")}
 	_, err := unmarshaler.UnmarshalAWSLogs(reader)
 	require.ErrorContains(t, err, "failed to peek into CloudTrail log")
+}
+
+func TestCloudTrailLogUnmarshaler_UnmarshalAWSLogs_Numbers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		literal string
+		want    any
+		wantErr bool
+	}{
+		{name: "integer", literal: "5", want: int64(5)},
+		{name: "zero", literal: "0", want: int64(0)},
+		{name: "negative integer", literal: "-42", want: int64(-42)},
+		{name: "negative zero", literal: "-0", want: int64(0)},
+		{name: "largest int64", literal: "9223372036854775807", want: int64(math.MaxInt64)},
+		{name: "smallest int64", literal: "-9223372036854775808", want: int64(math.MinInt64)},
+		{name: "above int64", literal: "9223372036854775808", want: float64(9223372036854775808)},
+		{name: "below int64", literal: "-9223372036854775809", want: float64(-9223372036854775809)},
+		{name: "fraction", literal: "1.0", want: float64(1)},
+		{name: "exponent", literal: "1e3", want: float64(1000)},
+		{name: "large float", literal: "1.7976931348623157e308", want: math.MaxFloat64},
+		{name: "beyond float64", literal: "1e400", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			unmarshaler := NewCloudTrailLogUnmarshaler(component.BuildInfo{Version: "test-version"}, false)
+			reader := strings.NewReader(fmt.Sprintf(`{"Records": [{
+				"eventTime": "2024-01-01T00:00:00Z",
+				"requestParameters": {"n": %[1]s, "object": {"object": {"n": %[1]s}}, "array": [%[1]s, [{"n": %[1]s}]]},
+				"responseElements": {"n": %[1]s},
+				"additionalEventData": {"n": %[1]s},
+				"insightDetails": {"n": %[1]s}
+			}]}`, tt.literal))
+			logs, err := unmarshaler.UnmarshalAWSLogs(reader)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+
+			attrs := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes().AsRaw()
+			n := map[string]any{"n": tt.want}
+			require.Equal(t, map[string]any{
+				"n":      tt.want,
+				"object": map[string]any{"object": n},
+				"array":  []any{tt.want, []any{n}},
+			}, attrs["aws.request.parameters"])
+			for _, key := range []string{"aws.response.elements", "aws.cloudtrail.additional_event_data", "aws.insight_details"} {
+				require.Equal(t, n, attrs[key], key)
+			}
+		})
+	}
+}
+
+func TestCloudTrailLogUnmarshaler_UnmarshalAWSLogs_CloudWatchTrailingData(t *testing.T) {
+	t.Parallel()
+	unmarshaler := NewCloudTrailLogUnmarshaler(component.BuildInfo{Version: "test-version"}, false)
+	reader := strings.NewReader(`{
+		"messageType": "DATA_MESSAGE",
+		"logEvents": [{"id": "1", "timestamp": 0, "message": "{\"eventTime\": \"2024-01-01T00:00:00Z\"} {}"}]
+	}`)
+	_, err := unmarshaler.UnmarshalAWSLogs(reader)
+	require.ErrorContains(t, err, "failed to unmarshal CloudTrail event from message")
 }
 
 func TestExtractTLSVersion(t *testing.T) {
